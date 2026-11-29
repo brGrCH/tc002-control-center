@@ -4,7 +4,12 @@ Turn Home Assistant readings into pixel apps for your Ulanzi TC002 running AWTRI
 
 [Deutsch](docs/README.de.md) · [User guide](docs/guide.md) · [Changelog](CHANGELOG.md)
 
-![Six built-in templates with sample readings for CO₂, solar and battery, door and motion, room temperatures, rain and electricity use](docs/images/templates-en.png)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/templates-en.png">
+  <img src="docs/images/templates-en.gif" alt="Three pixel displays show solar power over six hours, temperature and humidity with colour bars, and an animated charging battery.">
+</picture>
+
+Three built-in layouts with example readings. The solar curve shows the last six hours, the colour bars track the room climate, and the battery icon animates while charging.
 
 ## Highlights
 

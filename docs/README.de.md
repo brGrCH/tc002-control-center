@@ -4,7 +4,12 @@ Gestalte aus deinen Home-Assistant-Messwerten Pixel-Apps für den Ulanzi TC002 m
 
 [English](../README.md) · [Bedienungsanleitung](guide.de.md) · [Changelog](../CHANGELOG.md)
 
-![Sechs mitgelieferte Vorlagen mit Beispielwerten für CO₂, Solar und Akku, Tür und Bewegung, Raumtemperaturen, Regen und Stromverbrauch](images/templates-de.png)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="images/templates-de.png">
+  <img src="images/templates-de.gif" alt="Drei Pixelanzeigen zeigen die Solarleistung über sechs Stunden, Temperatur und Luftfeuchte mit Farbbalken sowie einen animierten Akku beim Laden.">
+</picture>
+
+Drei mitgelieferte Vorlagen mit Beispielwerten. Die Solarkurve zeigt die letzten sechs Stunden, die Farbbalken folgen dem Raumklima und das Akku-Icon bewegt sich beim Laden.
 
 ## Funktionen im Überblick
 

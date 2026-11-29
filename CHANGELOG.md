@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The setup dialog explains how to check the clock's MQTT connection before adding the integration.
-- The English and German guides now share the same MQTT setup steps and feature overview, with six example templates and dark-mode screenshots.
+- The English and German guides now share the same MQTT setup steps and feature overview, with dark-mode screenshots and an animated preview of three built-in templates.
 
 ## 0.5.1
 
