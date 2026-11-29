@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The setup dialog explains how to check the clock's MQTT connection before adding the integration.
+- The English and German guides now share the same MQTT setup steps and feature overview, with six example templates and dark-mode screenshots.
+
 ## 0.5.1
 
 TC002 Control Center brings the clock's live display, app rotation and 52 × 16 pixel editor into the Home Assistant sidebar.

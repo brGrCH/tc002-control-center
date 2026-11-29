@@ -32,6 +32,8 @@ Run `python tools/generate-preview-fonts.py /path/to/awtrix-ng-v1.2.3-source.zip
 
 Develop and commit locally. As user-visible changes accumulate, record them under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). A milestone is ready for review when the changes work together and the relevant tests pass.
 
+Credit the people who authored each change in Git. Acknowledge development tools in [AUTHORS.md](AUTHORS.md).
+
 1. Prepare the candidate locally. Agree on a version, collect its changelog entries and record the commit, test results, known limitations and any action an existing user must take. Run `python tests/repository_checks.py --release`. Exercise fresh setup on the minimum supported Home Assistant version and upgrades from the previous supported release with saved apps, rules and settings. Repeat the affected device checks on the TC002.
 2. Send the candidate and the exact proposed release notes to brGr.ch for approval. A push makes the selected code, files and commit history visible in the public repository. A GitHub Release publishes a tagged version and its release notes. The maintainer can approve a push alone or approve the push and release together subject to passing CI.
 3. For the first approved push, create or use `brGrCH/tc002-control-center`. When creating an empty repository, leave GitHub's README, license and gitignore templates unchecked. The local repository supplies them. Connect the remote, push the approved history and check the GitHub validation jobs.

@@ -1,4 +1,7 @@
-# Authors
+# Author
 
-- **brGr.ch** — product direction, design decisions and real-device testing.
-- **OpenAI Codex** — AI-assisted implementation, testing and documentation.
+**brGr.ch** is the author and maintainer of TC002 Control Center.
+
+## Acknowledgement
+
+OpenAI Codex assisted with implementation, testing and documentation.

@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "TC002 verbinden",
-        "description": "Gib die lokale Adresse der Uhr und ihren MQTT-Präfix an. Benutzername und Passwort sind bei aktiviertem HTTP-Login nötig.",
+        "description": "Verbinde zuerst den TC002 mit demselben MQTT-Broker wie Home Assistant. Prüfe die Verbindung im Webinterface der Uhr unter System → MQTT.\n\nGib unten die lokale Adresse der Uhr und ihren Gerätepräfix an. Die optionalen Zugangsdaten gehören zum HTTP-Login der Uhr.",
         "data": {
           "host": "IP-Adresse oder Hostname",
           "prefix": "MQTT-Präfix",

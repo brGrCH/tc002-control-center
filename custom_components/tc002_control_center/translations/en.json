@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Connect a TC002",
-        "description": "Enter the clock's local address and MQTT prefix. Enter credentials if HTTP authentication is enabled on the clock.",
+        "description": "First connect the TC002 to the same MQTT broker as Home Assistant. Check the connection in the clock's web interface under System → MQTT.\n\nEnter the clock's local address and device topic prefix below. The optional login is for the clock's HTTP interface.",
         "data": { "host": "IP address or hostname", "prefix": "MQTT prefix", "username": "Clock username (optional)", "password": "Clock password (optional)", "mqtt_skip": "Continue without a confirmed MQTT message" }
       },
       "reconfigure": {
