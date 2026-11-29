@@ -2,13 +2,16 @@
 
 ## 0.5.1
 
-- Correct weekly schedules at spring and autumn clock changes, including overlapping and overnight windows.
-- Export saved Home Assistant data while the clock is unavailable. Complete backups now capture manual indicator states. The restore preview distinguishes the two scopes and accepts older files.
-- Before publishing or deleting an app, check its origin on the clock. Restore and recovery stop if an existing script uses the same ID. A rollback restores manually configured indicators that the imported rules took over.
-- Resume an unsaved new app from the overview. Native app tiles show recognisable icons before the first live image arrives.
-- Find entities by name or ID and see the current reading in the editor and rule forms. Jump between preview and properties on narrow screens.
-- Translate common German online icon searches locally and explain which information is retained in shared files.
-- Release a button lock acquired by the integration when removing its entry. Read back the setting to verify the clock accepted the change.
+TC002 Control Center brings the clock's live display, app rotation and 52 × 16 pixel editor into the Home Assistant sidebar.
+
+- **Schedules.** Weekly schedules handle both daylight-saving time changes, including overlapping windows and windows that cross midnight.
+- **Backups.** Export your saved Home Assistant configuration while the clock is offline. Full backups include manual indicator states. The restore preview shows what the file contains and supports older backups.
+- **Recovery.** The integration checks app ownership before publishing or deleting. Restore and recovery stop on a conflicting script ID. Rolling back also restores manual indicator settings taken over by imported rules.
+- **App editing.** Resume a new, unsaved app after switching panel pages. Built-in apps have recognisable tiles before their first live image arrives.
+- **Entity selection.** Find an entity by name or ID and see its current value in the editor and rule forms. On narrow screens, jump between the preview and element properties.
+- **Icons and sharing.** Common German icon search terms are translated locally. Export dialogs explain that names and text remain visible when sharing without entity IDs.
+- **Device controls.** Removing the integration releases a button lock it acquired and checks that the clock accepted the change.
+- **Getting started.** The English and German guides now show the app overview and pixel editor with sample data.
 
 ## 0.5.0 — local release candidate
 
