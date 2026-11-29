@@ -1,0 +1,107 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "TC002 verbinden",
+        "description": "Gib die lokale Adresse der Uhr und ihren MQTT-Präfix an. Benutzername und Passwort sind bei aktiviertem HTTP-Login nötig.",
+        "data": {
+          "host": "IP-Adresse oder Hostname",
+          "prefix": "MQTT-Präfix",
+          "username": "Benutzername der Uhr (optional)",
+          "password": "Passwort der Uhr (optional)",
+          "mqtt_skip": "Ohne bestätigte MQTT-Meldung fortfahren"
+        }
+      },
+      "reconfigure": {
+        "title": "Uhrverbindung ändern",
+        "description": "Ändere Adresse, MQTT-Präfix oder Zugangsdaten des eingerichteten TC002. Bei gleichem Benutzernamen kannst du das bestehende Passwort beibehalten, indem du das Passwortfeld leer lässt.",
+        "data": {
+          "host": "IP-Adresse oder Hostname",
+          "prefix": "MQTT-Präfix",
+          "username": "Benutzername der Uhr (optional)",
+          "password": "Neues Passwort der Uhr (optional)",
+          "mqtt_skip": "Ohne bestätigte MQTT-Meldung fortfahren"
+        }
+      }
+    },
+    "error": {
+      "invalid_host": "Gib eine IP-Adresse oder einen Hostnamen ohne URL und Port ein.",
+      "invalid_prefix": "Der MQTT-Präfix darf aus Buchstaben, Ziffern, Unterstrichen, Bindestrichen und Schrägstrichen bestehen.",
+      "mqtt_unverified": "Unter diesem MQTT-Präfix kam keine bestätigte Gerätemeldung an. Prüfe den Präfix und die MQTT-Verbindung.",
+      "mqtt_mismatch": "Unter diesem MQTT-Präfix meldet sich eine andere Uhr.",
+      "auth": "Die Uhr hat den Zugriff verweigert. Prüfe den HTTP-Login.",
+      "offline": "Die Uhr ist unter dieser Adresse nicht erreichbar.",
+      "protocol": "Die Uhr meldet keine gültige AWTRIX-NG-Antwort.",
+      "rejected": "Die Uhr hat die Anfrage abgelehnt.",
+      "firmware": "Installiert: {installed}. Benötigt: {minimum} oder neuer. [Offizielle Update-Anleitung]({url})",
+      "capabilities": "Am Gerät fehlen die benötigten Layout-Fähigkeiten für 52 × 16 Pixel.",
+      "wrong_device": "Die Antwort gehört nicht zum erwarteten TC002."
+    },
+    "abort": {
+      "already_configured": "Diese Uhr ist bereits eingerichtet.",
+      "already_in_progress": "Die Einrichtung für diese Uhr läuft bereits.",
+      "single_instance_allowed": "Es kann eine Uhr eingerichtet werden.",
+      "not_tc002": "Diese MQTT-Nachricht gehört zu keinem TC002.",
+      "reconfigure_successful": "Die Verbindung zur Uhr wurde aktualisiert."
+    }
+  },
+  "services": {
+    "set_indicator": {
+      "name": "Indikator einstellen",
+      "description": "Steuert ein Statuslicht am rechten Rand des TC002.",
+      "fields": {
+        "indicator": {"name": "Indikator", "description": "1 oben, 2 in der Mitte, 3 unten."},
+        "power": {"name": "Einschalten", "description": "Aktiviert oder deaktiviert das Statuslicht."},
+        "color": {"name": "Farbe", "description": "Optionaler Farbcode im Format #RRGGBB. Sonst gilt die zuletzt verwendete Farbe."},
+        "effect": {"name": "Effekt", "description": "Dauerlicht, Blinken oder Pulsieren."},
+        "period": {"name": "Periode", "description": "Dauer einer vollständigen Animation in Millisekunden."}
+      }
+    },
+    "show_app": {
+      "name": "App anzeigen",
+      "description": "Zeigt eine App aus der Rotation sofort an.",
+      "fields": {
+        "app": {"name": "App", "description": "Eindeutiger Name oder Automations-ID aus der Kontrollzentrale."},
+        "mode": {"name": "Modus", "description": "Die Rotation nach der App-Dauer fortsetzen oder bis zur Freigabe pausieren."}
+      }
+    },
+    "resume_rotation": {
+      "name": "Rotation fortsetzen",
+      "description": "Hebt eine Fixierung auf und startet die automatische Rotation wieder."
+    },
+    "acknowledge_notification": {
+      "name": "Benachrichtigung quittieren",
+      "description": "Beendet die aktuelle Auslösung einer gespeicherten Benachrichtigung.",
+      "fields": {
+        "notification": {"name": "Benachrichtigung", "description": "Eindeutiger Name oder Automations-ID aus der Kontrollzentrale."}
+      }
+    },
+    "send_message": {
+      "name": "Meldung an die Uhr senden",
+      "description": "Zeigt für kurze Zeit einen Text auf dem TC002 an.",
+      "fields": {
+        "message": {"name": "Meldung", "description": "Text für die Uhr."},
+        "duration": {"name": "Dauer", "description": "Anzeigedauer in Sekunden."},
+        "wake_display": {"name": "Display aufwecken", "description": "Schaltet das Display für die Meldung vorübergehend ein."}
+      }
+    }
+  },
+  "selector": {
+    "indicator_effect": {"options": {"steady": "Dauerlicht", "blink": "Blinken", "fade": "Pulsieren"}},
+    "app_mode": {"options": {"temporary": "Vorübergehend anzeigen", "fixed": "Bis zur Freigabe fixieren"}},
+    "clock_input": {"options": {
+      "left": "Linke Taste", "select": "Mittlere Taste", "right": "Rechte Taste", "knob": "Drehknopf drücken",
+      "left_hold": "Linke Taste halten", "select_hold": "Mittlere Taste halten",
+      "right_hold": "Rechte Taste halten", "knob_hold": "Drehknopf halten",
+      "clockwise": "Nach rechts drehen", "counterclockwise": "Nach links drehen"
+    }}
+  },
+  "triggers": {
+    "input": {
+      "name": "TC002-Eingabe",
+      "description": "Löst beim Drücken einer Taste oder beim Drehen des Knopfs aus.",
+      "fields": {"gesture": {"name": "Eingabe", "description": "Taste oder Drehrichtung am TC002."}}
+    }
+  }
+}

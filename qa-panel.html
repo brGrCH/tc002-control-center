@@ -1,0 +1,1566 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><title>TC002 panel smoke check</title>
+<style>body{margin:0}output{display:block;font:15px monospace;margin:10px}</style>
+<tc002-control-center-panel></tc002-control-center-panel><output id="result"></output>
+<script type="module">
+import './custom_components/tc002_control_center/frontend/panel.js';
+import { emptyPlan } from './custom_components/tc002_control_center/frontend/display-panel.js';
+import { drawDraft, formatEntityNumber, formatReadingText } from './custom_components/tc002_control_center/frontend/pixels.js';
+import { offlineIcons, rasterizeGif } from './custom_components/tc002_control_center/frontend/icons-panel.js';
+import { homeColorArt, homeIconCategories } from './custom_components/tc002_control_center/frontend/home-icon-art.js';
+const panel = document.querySelector('tc002-control-center-panel');
+const root = panel.shadowRoot;
+const apps = {};
+const calls = [];
+let active = 'Time';
+let screenMode = 'regular';
+let inventory = ['Time', 'Date', 'Status'].map((name, index) => ({name, slot:index, present:true,
+  origin:'builtin', configurable:name === 'Time', editable:true, enabled:name !== 'Status', inLoop:name !== 'Status'}));
+const clockConfig = {name:'Time', origin:'builtin', fields:[
+  {key:'clockFace',type:'select',options:['sheet','ring','big'],group:'time',value:'sheet'},
+  {key:'timeShowSeconds',type:'bool',group:'time',value:false},
+  {key:'timeColor',type:'color',nullable:true,group:'time',value:null},
+  {key:'weekdayBar.weekendDays',type:'days',group:'weekday',value:['saturday','sunday']},
+]};
+const rotation = {running:true, appDurationMs:7000, transitionDurationMs:1000, transitionEffect:'Fade', transitions:['Fade','Slide']};
+const display = {power:true, brightness:50, volume:45, mode:'fixed', sensor_available:true};
+const indicators = Array.from({length:3}, () => ({on:false,color:'#000000',blinkMs:0,fadeMs:0}));
+let plan = emptyPlan(), planRevision = 0;
+let warningRecords = {}, warningRevision = 0, warningStates = {}, warningDelivery = {};
+const controlsState = {bindings:{},revision:0,blocked:false,recent:[]};
+const backupState = {pending:false,previous:false};
+const backupFile = {format:'tc002-control-center-backup',version:1,created:'2026-11-26T14:00:00Z',config:{},references:[]};
+const layoutTemplates = {'qa-template':{name:'Messwert-Vorlage',builtin:true},
+  'qa-design':{name:'Farbwert',builtin:true,designed:true,description:'CO₂-Farbskala'},
+  'qa-pair':{name:'Messwertpaar',builtin:true,designed:true,value_count:2},
+  'qa-trio':{name:'Messwerttrio',builtin:true,designed:true,value_count:3}};
+const savedIcons = {};
+const layoutFile = {format:'tc002-layout', version:1, kind:'template',
+  document:{name:'Importierter Messwert',duration:0,background:'#111111',regions:[
+    {id:'reading',box:[0,0,52,16],type:'text',font:'matrix-light6',color:'#FFFFFF',text:'',show_unit:true,entity:''}]},
+  bindings:[{regions:['reading'],source:'',unit:'ppm',device_class:'carbon_dioxide'}]};
+const designFile = structuredClone(layoutFile);
+const designExamples = [{state:'400'}];
+designFile.document.name = 'Farbwert';
+designFile.document.regions[0].gradient = {enabled:true,stops:[{value:400,color:'#00ff00'},{value:1200,color:'#ff0000'}]};
+const trioFile = {...designFile, document:{...designFile.document, name:'Messwerttrio', regions:
+  ['co2','light','humidity'].map((id, index) => ({...layoutFile.document.regions[0], id, box:[index * 17, 0, 17, 16], show_unit:false}))},
+  bindings:['CO₂','Beleuchtungsstärke','Luftfeuchte'].map((label, index) => ({regions:[['co2','light','humidity'][index]], label}))};
+const trioExamples = [{state:'400'}, {state:'260'}, {state:'53'}];
+const diagnoseState = {connections:{broker:'offline',clock_mqtt:'unknown',http:'connected'},
+  last_check:'2026-11-26T14:00:00Z',last_sync:null,last_rejection:null,history:[]};
+const colorPalette = {background:[{name:'Schwarz',color:'#000000'},{name:'Petrol',color:'#226877'}],
+  accent:[{name:'Orange',color:'#FFAA42'},{name:'Türkis',color:'#4AEEE5'}]};
+const device = () => ({apps:structuredClone(apps),apps_version:'fixture-version',preview_device:'fixture-clock-ui',online:true,firmware:'1.2.3',mqtt:'connected',active,battery:78,charging:false,
+  inventory:structuredClone(inventory),rotation:structuredClone(rotation),display:structuredClone(display),plan:structuredClone(plan),plan_revision:planRevision,
+  indicators:structuredClone(indicators),indicator_matches:plan.indicators?.['2']?.enabled ? {'2':2} : {},
+  warnings:structuredClone(warningRecords),warning_revision:warningRevision,warning_states:structuredClone(warningStates),
+  warning_delivery:Object.fromEntries(Object.keys(warningRecords).map(key => [key, warningDelivery[key] || {display:'screen_off',sound:'outside'}])),
+  controls:structuredClone(controlsState),
+  diagnostics:structuredClone(diagnoseState),templates:structuredClone(layoutTemplates),backup:structuredClone(backupState),color_palette:colorPalette});
+const states = {'sensor.living_room_co2': {entity_id:'sensor.living_room_co2',state:'925',attributes:{unit_of_measurement:'ppm',friendly_name:'CO₂ Wohnzimmer'}},
+  'sensor.hall_lux': {entity_id:'sensor.hall_lux', state:'260', attributes:{unit_of_measurement:'lx', device_class:'illuminance'}},
+  'binary_sensor.motion': {entity_id:'binary_sensor.motion', state:'off', attributes:{friendly_name:'Bewegungsmelder'}},
+  'script.goodnight': {entity_id:'script.goodnight', state:'off', attributes:{friendly_name:'Gute Nacht'}}};
+const languageCase = new URL(location.href).searchParams.get('language');
+const featureCase = new URL(location.href).searchParams.has('features');
+panel.hass = {states, language:languageCase || 'de-CH', async callWS(message) {
+  const fields = structuredClone(message);
+  calls.push(fields);
+  const key = fields.key || 'tc2-livingroom';
+  switch (fields.action) {
+    case 'state': return device();
+    case 'screen': return {width:52,height:16,app_preview:screenMode==='regular',transitioning:screenMode==='switch',
+      active:Object.keys(apps)[0] || 'Date',pixels:screenMode==='invalid' ? [false] : Array.from({length:832},(_,i)=>i%53===0?0x67d9e8:0x030608)};
+    case 'test': return {};
+    case 'app_config_read': return structuredClone(clockConfig);
+    case 'app_config_save':
+      for (const field of clockConfig.fields) {
+        if (field.key in fields.app_config) field.value = fields.app_config[field.key];
+      }
+      return structuredClone(clockConfig);
+    case 'chart_preview': return Object.fromEntries(fields.queries.map(({entity, window}) => [
+      entity + '/' + window,
+      entity === 'sensor.living_room_co2' ? {status:'ready',values:Array.from({length:52}, (_,i) =>
+        i >= 18 && i <= 24 ? null : i * 20)} : {status:'empty',values:[]},
+    ]));
+    case 'save': apps[key] = {draft:fields.document, published:apps[key]?.published ?? null, revision:(apps[key]?.revision || 0)+1}; break;
+    case 'publish': apps[key] = {...apps[key], published:structuredClone(apps[key].draft), revision:apps[key].revision+1}; break;
+    case 'delete': delete apps[key]; return {};
+    case 'rotation_order': inventory = fields.order.map((name) => inventory.find((row) => row.name === name))
+      .concat(inventory.filter((row) => !row.inLoop && !fields.order.includes(row.name))); return device();
+    case 'rotation_visibility': Object.assign(inventory.find((row) => row.name === key), {enabled:fields.enabled,inLoop:fields.enabled}); return device();
+    case 'rotation_fix': active = key; rotation.running = false; return device();
+    case 'rotation_show': active = key; rotation.running = true; return device();
+    case 'rotation_resume': rotation.running = true; return device();
+    case 'rotation_timing': Object.assign(rotation, fields.timing); return device();
+    case 'rotation_duration':
+      apps[key].published.duration = fields.duration;
+      apps[key].revision++;
+      return device();
+    case 'display_edit':
+      if ('volume' in fields.display) display.volume = fields.display.volume;
+      else if ('power' in fields.display) display.power = fields.display.power;
+      else if (fields.display.brightness === 'sensor') display.mode = 'sensor';
+      else { display.brightness = fields.display.brightness; display.mode = 'fixed'; }
+      return device();
+    case 'plan_save': plan = fields.plan; planRevision++; return device();
+    case 'indicator_edit': {
+      const {indicator, power, color, effect, period} = fields.indicator_config;
+      const previous = indicators[indicator - 1];
+      indicators[indicator - 1] = power ? {on:true,color,blinkMs:effect === 'blink' ? period : 0,fadeMs:effect === 'fade' ? period : 0} :
+        {...previous,on:false};
+      return device();
+    }
+    case 'warning_test': return {};
+    case 'warning_sounds': return [{name:'ding',label:'ding',type:'Melodie'}, {name:'preset:chime',label:'Signalton',type:'Signalton'},
+      {name:'tc002:speech',label:'Sprachausgabe (TTS)',type:'Sprachausgabe'}];
+    case 'warning_sound_test': return {};
+    case 'icon_list': return structuredClone(savedIcons);
+    case 'icon_save': {
+      const key = `icon-fixture-${Object.keys(savedIcons).length}`;
+      savedIcons[key] = structuredClone(fields.bitmap);
+      return {key, bitmap:fields.bitmap};
+    }
+    case 'inputs_save': controlsState.bindings = fields.bindings; controlsState.revision++; return device();
+    case 'inputs_navigation': controlsState.blocked = fields.enabled; return device();
+    case 'backup_export': return backupFile;
+    case 'backup_preview': return {counts:{apps:2,published:1,templates:1,plans:2,warnings:1,inputs:1},
+      references:[{key:'tc002_backup.ref_1',source:'',suggestion:'',required:true,device_class:'carbon_dioxide',unit:'ppm'}]};
+    case 'backup_upload':
+      if (!fields.backup_final) return {token:'fixture-upload'};
+      return {token:'fixture-upload',inspection:{counts:{apps:2},
+        references:[{key:'tc002_backup.ref_1',source:'',suggestion:'',required:true,device_class:'carbon_dioxide',unit:'ppm'}]}};
+    case 'backup_restore':
+    case 'backup_resume':
+    case 'backup_rollback': backupState.previous = true; backupState.pending = false; return device();
+    case 'layout_prepare': return fields.key === 'qa-design' ? {file:structuredClone(designFile),choices:[''],examples:designExamples} :
+      fields.key === 'qa-trio' ? {file:structuredClone(trioFile),choices:['','',''],examples:trioExamples} :
+      {file:fields.shared || structuredClone(layoutFile),choices:['sensor.living_room_co2']};
+    case 'layout_thumbnails': return {'qa-template':{document:layoutFile.document,bindings:layoutFile.bindings},
+      'qa-design':{...designFile,examples:designExamples}, 'qa-trio':{...trioFile,examples:trioExamples},
+      'qa-pair':{document:{...trioFile.document,regions:trioFile.document.regions.slice(0,2)},
+        bindings:trioFile.bindings.slice(0,2),examples:trioExamples.slice(0,2)}};
+    case 'delete_draft': delete apps[key]; return true;
+    case 'native_prepare': {
+      const file = structuredClone(layoutFile);
+      file.document.name = fields.key;
+      file.document.regions[0].text = fields.shared.text;
+      file.bindings[0].replace_text = true;
+      return {file,choices:[''],notes:['Manuell prüfen: effect.']};
+    }
+    case 'layout_export': return {...structuredClone(layoutFile),kind:fields.key ? 'template' : 'app'};
+    case 'template_save': layoutTemplates['qa-own'] = {name:fields.document?.name || fields.shared.document.name,builtin:false}; return device();
+    case 'layout_import': {
+      const document = structuredClone(fields.shared.document);
+      document.regions[0].entity = fields.choices[0];
+      apps['qa-imported'] = {draft:document,published:null,revision:1};
+      return {key:'qa-imported',record:structuredClone(apps['qa-imported'])};
+    }
+    case 'sync_now':
+      diagnoseState.last_sync = '2026-11-26T14:02:00Z';
+      diagnoseState.history.unshift({kind:'reconciled',channels:['broker'],manual:true,restored:1,at:diagnoseState.last_sync});
+      diagnoseState.connections.broker = 'connected';
+      return device();
+    case 'warning_save': {
+      const warning = fields.warning;
+      warningRecords[warning.id] = {...warning, layout:structuredClone(warning.layout)};
+      warningRevision++;
+      return device();
+    }
+  }
+  return {key,record:structuredClone(apps[key])};
+}};
+const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+const find = (selector) => root.querySelector(selector);
+const shown = (selector) => find(selector)?.checkVisibility() === true;
+function input(selector, value) { const el = find(selector); el.value = value; el.dispatchEvent(new Event('input', {bubbles:true})); }
+const click = (action) => {
+  const button = find(`button[data-action="${action}"]`);
+  if (!button) throw new Error(`Missing action ${action}`);
+  button.click();
+};
+const assert = (condition, error) => { if (!condition) throw new Error(error); };
+const keyDown = (key, element = root.activeElement, options = {}) => !element.dispatchEvent(
+  new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true, ...options}));
+function openPalette(selector, group) {
+  const field = find(selector);
+  assert(field?.type === 'color', 'the free RGB picker is missing');
+  field.closest('.editor-color').querySelector('[data-action="color-palette-open"]').click();
+  assert(find('#panel-dialog').open && find('.color-palette section h3').textContent === group, 'palette group is not contextual');
+}
+function pickColor(hex) {
+  find(`.palette-swatch[data-key="${hex}"]`).click();
+  assert(!find('#panel-dialog').open, 'the selection did not close the palette');
+}
+try {
+  const darkMode = new URL(location.href).searchParams.get('theme') === 'dark';
+  panel.hass = {...panel._hass, themes:{darkMode}};
+  if (featureCase) {
+    const sheet = root.querySelector('link[rel="stylesheet"]');
+    if (!sheet.sheet) await new Promise(resolve => sheet.addEventListener('load', resolve, {once:true}));
+    await panel.refresh();
+    click('new');
+    const settingsTop = find('#editor-settings-area').getBoundingClientRect().top + window.scrollY;
+    for (let index = 0; index < 4; index++) click('region-rule-add');
+    assert(Math.abs(settingsTop - find('#editor-settings-area').getBoundingClientRect().top - window.scrollY) < 2,
+      'the inspector height moved the app settings');
+    const target = (name, field) => `[data-animation-target="${name}"] [data-animation-field="${field}"]`;
+    input(target('app', 'mode'), 'rainbow');
+    input(target('app', 'direction'), 'down');
+    assert(panel.draft.background_animation.direction === 'down', 'the app rainbow direction was not saved');
+    input(target('element', 'mode'), 'rainbow');
+    assert(!panel.selectedRegion.background && panel.selectedRegion.background_animation.mode === 'rainbow',
+      'rainbow could not start on a transparent element');
+    input('[data-background-mode="element"]', 'gradient');
+    input(target('element', 'mode'), 'blink');
+    assert(shown('[data-gradient-target="element"]') && panel.selectedRegion.background_gradient.enabled,
+      'blinking a gradient removed the gradient');
+    const blank = document.createElement('canvas');
+    blank.width = 52;
+    blank.height = 16;
+    const frame = elapsed => {
+      drawDraft(blank, panel.draft, states, elapsed);
+      const ctx = blank.getContext('2d');
+      return [...ctx.getImageData(0, 0, 1, 1).data, ...ctx.getImageData(0, 7, 1, 1).data];
+    };
+    const start = frame(0);
+    assert(start.slice(0, 3).join() !== frame(1300).slice(0, 3).join(), 'the gradient did not blink');
+    input(target('element', 'mode'), 'blend');
+    input(target('element', 'color'), '#11ff44');
+    assert(frame(1200).slice(0, 3).join() === '17,255,68', 'the colour blend missed its second colour');
+    click('icon-open');
+    await wait();
+    click('icon-design-new');
+    const drawing = find('[data-design-canvas]');
+    assert(drawing.width === 176 && find('[data-design-action="use"]').disabled, 'the designer did not start on a blank 8 px grid');
+    const drawingBounds = drawing.getBoundingClientRect();
+    assert(Math.abs(drawingBounds.width - drawingBounds.height) < 2, 'the icon grid was letterboxed or stretched');
+    input('[data-design-field="name"]', 'Designer-Prüfung');
+    keyDown(' ', drawing);
+    assert(!find('[data-design-action="use"]').disabled, 'keyboard drawing did not create a visible pixel');
+    find('[data-design-action="copy"]').click();
+    find('[data-design-action="swatch"][data-color="#FF5264"]').click();
+    keyDown('ArrowRight', drawing);
+    keyDown(' ', drawing);
+    const delay = find('[data-design-field="delay"]');
+    delay.value = '360';
+    delay.dispatchEvent(new Event('change',{bubbles:true}));
+    find('[data-design-action="undo"]').click();
+    assert(delay.value === '240', 'undo did not restore the frame duration');
+    find('[data-design-action="redo"]').click();
+    assert(delay.value === '360', 'redo did not restore the frame duration');
+    find('[data-design-action="store"]').click();
+    await wait();
+    const designed = Object.values(savedIcons)[0];
+    assert(designed.name === 'Designer-Prüfung' && designed.frames.length === 2 && designed.frames[1].delay_ms === 360 &&
+      designed.frames[0].pixels[0] === 0xffffff && designed.frames[0].pixels[1] === null &&
+      designed.frames[1].pixels[1] === 0xff5264, 'the library did not retain the designed animation');
+    find('[data-design-action="back"]').click();
+    click('icon-design-edit');
+    assert(find('[data-design-field="name"]').value === 'Designer-Prüfung' &&
+      root.querySelectorAll('[data-design-action="frame"]').length === 2, 'the saved icon did not reopen for editing');
+    find('[data-design-action="use"]').click();
+    await wait();
+    assert(panel.selectedRegion?.bitmap?.frames?.length === 2, 'the designed animation was not inserted');
+    controlsState.blocked = true;
+    controlsState.bindings = {knob:{action:'cycle_knob'}};
+    controlsState.rotary_mode = 'volume';
+    controlsState.recent = [{gesture:'clockwise',action:'louder',status:'done',steps:1,at:'2026-11-29T08:00:00Z'}];
+    await panel.refresh();
+    click('controls');
+    assert(find('#inputs-current-navigation').textContent === (languageCase ? 'Custom controls' : 'Eigene Steuerung') &&
+      find('#inputs-current-rotary').textContent === (languageCase ? 'Volume' : 'Lautstärke') &&
+      find('#inputs-current-result').textContent === (languageCase ? 'Completed' : 'Ausgeführt'), 'the live input summary is incomplete');
+    click('inputs-select');
+    assert(!shown('.rotary-presets'), 'the knob presets were shown for a button');
+    click('warnings');
+    assert(shown('.notification-tabs [data-action="indicators"]'), 'indicators are missing from the notification page');
+    click('indicators');
+    const nav = find('.tabs [data-action="warnings"]');
+    assert(nav.getAttribute('aria-current') === 'page' && nav.textContent.includes(languageCase === 'en'
+      ? 'Notifications & indicators' : 'Benachrichtigungen & Indikatoren'), 'indicator navigation did not preserve the shared section');
+    const mid = selector => '[data-indicator-id="2"] ' + selector;
+    input(mid('[data-indicator-field="effect"]'), 'fade');
+    input(mid('[data-indicator-field="period"]'), '1700');
+    input(mid('[data-indicator-field="color"]'), '#e67024');
+    await panel.refresh();
+    assert(find(mid('[data-indicator-field="period"]')).value === '1700', 'polling erased the pending indicator change');
+    find(mid('[data-action="indicator-save"]')).click();
+    await wait();
+    assert(indicators[1].on && indicators[1].fadeMs === 1700 && indicators[1].color === '#E67024' &&
+      !indicators[0].on && !indicators[2].on, 'the indicator write targeted the wrong light or lost its configuration');
+    find(mid('[data-action="indicator-off"]')).click();
+    await wait();
+    assert(!indicators[1].on && indicators[1].color === '#E67024', 'switching off erased the indicator colour');
+    input(mid('[data-indicator-mode]'), 'rules');
+    const rule = (index, field) => mid(`[data-indicator-rule="${index}"] [data-indicator-rule-field="${field}"]`);
+    input(rule(0, 'entity'), 'sensor.living_room_co2');
+    input(rule(0, 'operator'), 'above');
+    input(rule(0, 'threshold'), '400');
+    input(rule(0, 'effect'), 'blink');
+    input(rule(0, 'period'), '700');
+    input(rule(0, 'color-mode'), 'gradient');
+    find(mid('[data-action="indicator-rule-stop-add"]')).click();
+    input(rule(0, 'value') + '[data-stop="0"]', '400');
+    input(rule(0, 'value') + '[data-stop="1"]', '1200');
+    input(rule(0, 'value') + '[data-stop="2"]', '800');
+    assert(find(mid('[data-indicator-gradient]')).style.background.includes('50%'), 'the range preview did not follow the three stops');
+    find(mid('[data-action="indicator-rule-add"]')).click();
+    input(rule(1, 'entity'), 'binary_sensor.motion');
+    input(rule(1, 'threshold'), 'on');
+    input(rule(1, 'power'), 'off');
+    find(mid('[data-action="indicator-rule-up"][data-rule-index="1"]')).click();
+    await panel.refresh();
+    assert(find(rule(0, 'entity')).value === 'binary_sensor.motion', 'polling erased the reordered indicator rules');
+    find(mid('[data-action="indicator-rules-save"]')).click();
+    await wait();
+    assert(plan.indicators['2'].enabled && plan.indicators['2'].rules[0].power === false &&
+      plan.indicators['2'].rules[1].period === 700 && plan.indicators['2'].rules[1].gradient.stops.length === 3,
+      'rule order, blink or the gradient was lost during save');
+    assert(shown(mid('[data-indicator-match]')) && !shown(mid('[data-indicator-manual]')), 'manual controls are visible while a rule owns the light');
+    input(mid('[data-indicator-mode]'), 'manual');
+    find(mid('[data-action="indicator-rules-save"]')).click();
+    await wait();
+    assert(!plan.indicators['2'].enabled && plan.indicators['2'].rules.length === 2 && shown(mid('[data-indicator-manual]')),
+      'manual mode did not preserve the saved rules');
+    document.querySelector('output').textContent = 'PASS background effects, stable editor layout, animated icon designer, inputs and indicators';
+  } else if (languageCase) {
+    await panel.refresh();
+    assert(panel.lang === 'en' && calls.every(call => call.language === 'en') &&
+      find('.tabs [data-action="overview"]').textContent.includes('Overview & apps'), 'English or unsupported language fallback failed');
+    click('display');
+    assert(find('#content').textContent.includes('Brightness schedules') && find('#content').textContent.includes('Display power'),
+      'display labels were not localized');
+    find('[data-action="plan-add"][data-key="power"]').click();
+    assert(find('#power-rules').textContent.includes('Mon') && find('#power-rules').textContent.includes('Sun'),
+      'weekday labels were not localized');
+    click('warnings');
+    click('warning-new');
+    assert(find('#content').textContent.includes('No active notifications') && find('#warning-form').textContent.includes('Trigger') &&
+      find('#warning-form').textContent.includes('When to play?') === false, 'notification headings or sound controls were not localized');
+    click('controls');
+    assert(find('#content').textContent.includes('Recent inputs'), 'clock inputs were not localized');
+    click('diagnostics');
+    assert(find('#diagnostics-history').getAttribute('aria-label') === 'Diagnostic history', 'diagnostics were not localized');
+    click('backup');
+    assert(find('#content').textContent.includes('Restore backup'), 'backup controls were not localized');
+    click('overview');
+    click('layout-library');
+    assert(find('#dialog-title').textContent === 'Template library', 'template browser was not localized');
+    find('#panel-dialog').close();
+    click('new');
+    input('[data-doc="name"]', 'Eigene Schweizer App');
+    input('[data-field="entity"]', 'sensor.living_room_co2');
+    click('region-rule-add');
+    input('[data-region-rule="threshold"]', '1000');
+    input('[data-effect-value="color"]', '#ff0000');
+    input('[data-region-rule="add-effect"]', 'animation');
+    assert(find('[data-rule-animation="mode"]').value === 'blink' &&
+      find('[data-rule-animation="mode"] [value="blink"]').textContent === 'Blink', 'blink is not editable as part of the rule');
+    const layout = document.createElement('canvas');
+    layout.width = 52;
+    layout.height = 16;
+    const pixels = () => layout.getContext('2d').getImageData(0, 0, 52, 16).data;
+    const hasRed = () => {
+      const frame = pixels();
+      return frame.some((value, index) => index % 4 === 0 && value === 255 && frame[index + 1] === 0 && frame[index + 2] === 0);
+    };
+    drawDraft(layout, panel.draft, states, 0);
+    assert(!hasRed(), 'conditional effect was applied below the threshold');
+    const high = {...states, 'sensor.living_room_co2':{...states['sensor.living_room_co2'], state:'1100'}};
+    drawDraft(layout, panel.draft, high, 0);
+    assert(hasRed(), 'matching condition did not produce red text');
+    drawDraft(layout, panel.draft, high, 1300);
+    assert(!hasRed() && pixels().every((value, index) => index % 4 === 3 || value === 0), 'matching text did not blink off');
+    panel.hass = {...panel._hass, language:'de-DE'};
+    assert(panel.lang === 'de' && find('.tabs [data-action="overview"]').textContent.includes('Übersicht & Apps') &&
+      find('[data-doc="name"]').value === 'Eigene Schweizer App' && find('[data-rule-animation="mode"] [value="blink"]').textContent === 'Blinken',
+      'German runtime switch changed user content or retained English labels');
+    document.querySelector('output').textContent = 'PASS English fallback, runtime language switch, preserved draft, conditional blinking';
+  } else {
+  const stylesheet = root.querySelector('link[rel="stylesheet"]');
+  if (!stylesheet.sheet) await new Promise((resolve, reject) => {
+    stylesheet.addEventListener('load', resolve, {once:true});
+    stylesheet.addEventListener('error', () => reject(new Error('Panel stylesheet could not load')), {once:true});
+  });
+  await panel.refresh();
+  await panel.frame();
+  assert(getComputedStyle(panel).colorScheme === (darkMode ? 'dark' : 'light'), 'did not follow the Home Assistant theme mode');
+  await panel.frame();
+  assert(find('#frame-caption').textContent === 'Livebild', 'live preview did not render');
+  assert(find('.clock-bezel #clock-frame') && find('.live-summary #active-app') &&
+    find('.clock-telemetry #live-battery'), 'overview lost the clock-focused layout');
+  assert(shown('[data-thumb="Date"] canvas'), 'observed external app thumbnail is missing');
+  assert(find('.live-grid') && Number(getComputedStyle(find('.live-grid')).opacity) < 0.6, 'subtle live grid missing');
+  assert(find('#active-app').textContent === 'Date', 'the active name was not taken from the frame');
+  const validFrame = panel.latestFrame;
+  screenMode = 'invalid';
+  await panel.frame();
+  assert(panel.latestFrame === validFrame && find('#frame-caption').textContent.startsWith('Letztes Bild'),
+    'invalid frame was shown as a live image');
+  screenMode = 'switch';
+  await panel.frame();
+  assert(find('#frame-caption').textContent === 'App-Wechsel' && panel.thumbnailSample === null,
+    'transition was not labelled or eligible for the thumbnail cache');
+  screenMode = 'regular';
+  const completeOrder = panel.rotationRows().map(({name}) => name).join();
+  input('#app-query', 'date');
+  assert(shown('[data-app-search-label="Date Date"]') && !shown('[data-app-search-label="Time Time"]') &&
+    !shown('#hidden-apps') && getComputedStyle(find('[data-app-search-label="Date Date"] [data-slot-grip]')).visibility === 'hidden' &&
+    panel.rotationRows().map(({name}) => name).join() === completeOrder,
+    'overview search changed the underlying rotation or kept unrelated tiles visible');
+  input('#app-query', '');
+  assert(keyDown('k', find('.tabs [data-action="overview"]'), {ctrlKey:true}) && root.activeElement.id === 'workspace-query',
+    'Ctrl+K did not focus the workspace search');
+  input('#workspace-query', 'mqtt diagnose');
+  assert(keyDown('ArrowDown') && root.activeElement.dataset.action === 'diagnostics', 'workspace search did not focus the matching action');
+  assert(keyDown('ArrowUp') && root.activeElement.id === 'workspace-query' && keyDown('Enter') && panel.page === 'diagnostics',
+    'keyboard selection did not run the workspace result');
+  click('overview');
+  click('new');
+  const initialElement = panel.selected;
+  const inspectorText = find('#inspector [data-field="text"]');
+  assert(inspectorText.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, cancelable:true, button:0, pointerId:41})) &&
+    !panel.drag && inspectorText.isConnected, 'a pointer press in the inspector was intercepted as a canvas drag');
+  assert(find('[data-action="editor-undo"]').disabled && keyDown('Delete') && !panel.draft.regions.length,
+    'a new draft had unexpected history or did not become empty after Delete');
+  assert(keyDown('z', root.activeElement, {ctrlKey:true}) && panel.selected === initialElement && panel.draft.regions.length === 1,
+    'Ctrl+Z could not restore the last element of an empty layout');
+  const animationPreview = document.createElement('canvas');
+  animationPreview.width = 52; animationPreview.height = 16;
+  const sampleColor = () => [...animationPreview.getContext('2d').getImageData(0,0,1,1).data].slice(0,3).join();
+  const sampleDoc = {name:'Animation', background:'#000000',
+    background_gradient:{enabled:true,direction:'horizontal',stops:[{value:0,color:'#000000'},{value:100,color:'#FF0000'}]},
+    background_animation:{mode:'gradient',period:1200},
+    regions:[{id:'icon',type:'icon',box:[0,0,1,1],bitmap:{width:1,height:1,pixels:[0xFFFFFF]},animation:{mode:'blink',period:1200}}]};
+  drawDraft(animationPreview, sampleDoc, {}, 0);
+  assert(sampleColor() === '255,255,255', 'animation poster frame missing');
+  drawDraft(animationPreview, sampleDoc, {}, 600);
+  assert(sampleColor() === '102,0,0', 'blink did not reveal the moving gradient behind the icon');
+  input('[data-animation-target="foreground"] [data-animation-field="mode"]', 'color');
+  assert(panel.selectedRegion.animation.mode === 'color' && shown('[data-animation-target="foreground"] [data-animation-field="color"]') &&
+    !shown('[data-field="scroll"]'), 'animation settings do not reflect the text effect');
+  click('editor-undo');
+  assert(!panel.selectedRegion.animation && shown('[data-field="scroll"]'), 'undo did not restore the text effect and scroll control');
+  const editorForm = {draft:panel.draft, editorHistory:panel.editorHistory, selected:panel.selected, dirty:panel.dirty};
+  panel.resetEditorHistory();
+  const backedText = {...panel.selectedRegion, background:'#333333', scroll:false};
+  panel.draft = {...panel.draft, regions:[backedText, ...Array.from({length:13}, (_, index) => ({
+    id:`capacity-${index}`,type:'line',box:[1,1,8,1],color:'#aaaaaa',entity:'',
+  }))]};
+  panel.renderWorkspace();
+  assert(find('[data-budget-areas]').textContent.includes('15/16') && find('[data-action="editor-copy-layer"]').disabled &&
+    !find('[data-action="add-line"]').disabled, 'native text background was not counted in the duplication budget');
+  click('add-line');
+  input('[data-background-mode="app"]', 'gradient');
+  assert(shown('#editor-budget-error') && find('[data-action="save"]').disabled && find('[data-action="test"]').disabled,
+    'an over-limit document did not explain why it cannot be saved or tested');
+  Object.assign(panel, editorForm);
+  panel.renderWorkspace();
+  assert(find('.studio-tools .element-tools') && find('.studio-board #preview') &&
+    !find('[data-editor-geometry]').open && !find('[data-editor-source-id]').open, 'editor did not start as a visual workspace');
+  find('[data-action="canvas-view"][data-key="preview"]').click();
+  assert(shown('#preview') && !shown('#boxes') && !shown('#editor-grid-overlay'), 'preview kept the editing overlays');
+  find('[data-action="canvas-view"][data-key="edit"]').click();
+  assert(shown('#boxes') && shown('#editor-grid-overlay'), 'edit view did not restore the editing affordances');
+  find('[data-editor-geometry] summary').click();
+  assert(shown('[data-box="0"]'), 'exact position is missing from the expandable controls');
+  find('[data-editor-geometry] summary').click();
+  input('[data-doc="name"]','Luft im Wohnzimmer');
+  input('[data-doc="duration"]','8');
+  assert(!shown('[data-field="decimals"]'), 'decimals visible for fixed text');
+  click('editor-source-open');
+  input('#editor-source-query','wohnzimmer co2');
+  assert(shown('.editor-source-picker [data-key="sensor.living_room_co2"]') &&
+    find('.editor-source-picker [data-key="sensor.living_room_co2"]').textContent.includes('925 ppm'), 'entity picker lost friendly name or value');
+  keyDown('Enter', find('#editor-source-query'));
+  assert(!find('#panel-dialog').open && panel.selectedRegion.entity === 'sensor.living_room_co2' &&
+    find('[data-source-name]').textContent === 'CO₂ Wohnzimmer', 'selecting a friendly entity did not bind the element');
+  assert(shown('[data-field="decimals"]'), 'decimals missing for entity-bound text');
+  click('font-open');
+  assert(root.querySelectorAll('[data-font-sample]').length === 16, 'native and large font catalogue incomplete');
+  assert(shown('[data-font-sample="chunky-display-16"]') &&
+    !shown('[data-font-sample="large"]'), 'font families are not presented visually');
+  find('[data-action="font-select"][data-key="chunky-display-16"]').click();
+  assert(panel.draft.regions[0].font === 'chunky-display-16' &&
+    !find('[data-field="scroll"]'), 'large static font is not applied');
+  input('[data-box="3"]', '12');
+  assert(shown('[data-large-font-fit]') && find('[data-large-font-fit]').textContent.includes('16 px'), 'cropped large font is not signposted');
+  input('[data-box="3"]', '16');
+  assert(!shown('[data-large-font-fit]'), 'large font warning persisted when the field fits');
+  click('font-open');
+  find('[data-action="font-select"][data-key="matrix-chunky8x"]').click();
+  input('[data-field="decimals"]','2');
+  assert(formatEntityNumber('1.005', 2) === '1.01', 'wrong decimal rounding');
+  assert(formatEntityNumber('-1.005', 2) === '-1.01', 'wrong negative rounding');
+  assert(formatEntityNumber('-.0001', 2) === '0.00', 'signed zero formatting');
+  assert(formatEntityNumber('open', 2) === 'open', 'non-numeric state changed');
+  const displayedReading = () => formatReadingText(panel.selectedRegion, states['sensor.living_room_co2']);
+  assert(displayedReading() === '925.00 ppm', 'legacy entity units should include a space');
+  assert(!shown('[data-field="unit_text"]'), 'custom unit field shows in entity mode');
+  input('[data-field="unit_source"]', 'custom');
+  assert(shown('[data-field="unit_text"]'), 'custom unit field did not appear');
+  input('[data-field="unit_text"]', ' °C ');
+  assert(displayedReading() === '925.00 °C', 'custom unit should be trimmed and spaced');
+  find('[data-field="unit_space"]').click();
+  assert(displayedReading() === '925.00°C', 'space toggle did not affect the displayed reading');
+  find('[data-field="show_unit"]').click();
+  assert(!shown('[data-field="unit_source"]') && displayedReading() === '925.00', 'hidden units still affect the reading');
+  find('[data-field="show_unit"]').click();
+  assert(displayedReading() === '925.00°C', 'unit choices were lost after toggling visibility');
+  const gradientArea = '[data-gradient-target="value"]';
+  find('[data-editor-gradient] summary').click();
+  find(gradientArea + ' [data-gradient-enable]').click();
+  input(gradientArea + ' [data-gradient-index="0"] [data-gradient-field="value"]', '400');
+  input(gradientArea + ' [data-gradient-index="0"] [data-gradient-field="color"]', '#00ff00');
+  input(gradientArea + ' [data-gradient-index="1"] [data-gradient-field="value"]', '1450');
+  input(gradientArea + ' [data-gradient-index="1"] [data-gradient-field="color"]', '#ff0000');
+  const interpolated = find('#preview').getContext('2d').getImageData(0,0,52,16).data;
+  assert(interpolated.some((value, index) => index % 4 === 0 && value === 128 &&
+    interpolated[index + 1] === 128 && interpolated[index + 2] === 0), 'text did not use its interpolated value color');
+  openPalette(gradientArea + ' [data-gradient-index="1"] input[type="color"]', 'Akzentfarben');
+  pickColor('#FFAA42');
+  assert(panel.selectedRegion.gradient.stops[1].color === '#ffaa42' && panel.selectedRegion.gradient.stops[1].value === 1450 &&
+    panel.selectedRegion.gradient.stops[0].color === '#00ff00', 'the palette changed another stop or its threshold');
+  find(gradientArea + ' [data-gradient-enable]').click();
+  openPalette('[data-doc="background"]', 'Dunkle Flächen');
+  assert(find('.palette-swatch[data-key="#000000"]').getAttribute('aria-pressed') === 'true', 'palette did not identify the selected color');
+  assert(find('.palette-swatch[data-key="#000000"]').getAttribute('aria-label').includes('LEDs aus'), 'black is missing its display effect');
+  pickColor('#226877');
+  assert(panel.draft.background === '#226877' && find('#preview').getContext('2d').getImageData(0,15,1,1).data[1] === 0x68,
+    'the app palette did not update the draft and pixel preview');
+  input('[data-doc="background"]', '#000000');
+  input('[data-background-mode="app"]', 'gradient');
+  assert(panel.draft.background_gradient.stops.map(stop => stop.color).join() === '#585858,#226877',
+    'a new gradient from a black background did not start with the visible palette colors');
+  input('[data-gradient-target="app"] [data-gradient-field="direction"]', 'vertical');
+  openPalette('[data-gradient-target="app"] [data-gradient-index="1"] input[type="color"]', 'Dunkle Flächen');
+  pickColor('#226877');
+  assert(panel.draft.background_gradient.stops[1].color === '#226877' && panel.draft.background_gradient.direction === 'vertical',
+    'the app gradient palette lost its gradient settings');
+  input('[data-gradient-target="app"] [data-gradient-index="1"] input[type="color"]', '#5522ff');
+  const appBackground = find('#preview').getContext('2d').getImageData(0,15,1,1).data;
+  assert(appBackground[0] === 0x55 && appBackground[2] === 0xff, 'app gradient did not run from top to bottom');
+  input('[data-background-mode="app"]', 'solid');
+  const unzoomed = find('#grid').getBoundingClientRect().width;
+  input('[data-zoom]','150');
+  const enlarged = find('#grid').getBoundingClientRect().width;
+  assert(enlarged > unzoomed * 1.45, 'zoom did not enlarge the raster ' + unzoomed + ' -> ' + enlarged);
+  input('[data-zoom]','100');
+  click('editor-grid');
+  assert(!shown('#editor-grid-overlay') && shown('#preview') && find('[data-action="editor-grid"]').getAttribute('aria-pressed') === 'false',
+    'grid toggle also affected the pixel preview');
+  click('editor-grid');
+  assert(shown('#editor-grid-overlay'), 'grid could not be turned back on');
+  find('[data-field="align"][value="end"]').click();
+  assert(panel.selectedRegion.align === 'end', 'graphic alignment control did not apply');
+  find('[data-field="align"][value="center"]').click();
+  assert(find('#preview').getContext('2d').getImageData(0,0,52,16).data.some((channel,i) => i % 4 !== 3 && channel > 100), 'no bitmap pixels');
+  const layerGap = () => find('#workspace').getBoundingClientRect().top - find('#preview-area').getBoundingClientRect().bottom;
+  const initialGap = layerGap();
+  const initialInspectorHeight = find('#inspector').getBoundingClientRect().height;
+  click('region-rule-add');
+  assert(find('[data-region-rule="operator"]').value === 'above', 'numeric comparison was not preselected');
+  input('[data-region-rule="threshold"]', '1200');
+  input('[data-effect-value="color"]', '#dd3300');
+  for (let index = 0; index < 4; index++) click('region-rule-copy');
+  assert(find('#inspector').getBoundingClientRect().height > initialInspectorHeight + 160 && Math.abs(layerGap() - initialGap) <= 1,
+    'the elements moved away from the preview when rules were added');
+  assert(find('[data-rule-index="0"] [data-action="region-rule-up"]').disabled &&
+    find('[data-rule-index="4"] [data-action="region-rule-down"]').disabled, 'rule order boundaries are incorrect');
+  input('[data-rule-index="1"] [data-region-rule="threshold"]', '1800');
+  find('[data-rule-index="1"] [data-action="region-rule-up"]').click();
+  assert(panel.selectedRegion.rules[0].threshold === '1800', 'rule did not move up');
+  find('[data-rule-index="0"] [data-action="region-rule-down"]').click();
+  assert(panel.selectedRegion.rules[0].threshold === '1200', 'rule did not move down');
+  for (let index = 4; index > 0; index--) find(`[data-rule-index="${index}"] [data-action="region-rule-remove"]`).click();
+  const ruleColor = () => {
+    const data = find('#preview').getContext('2d').getImageData(0,0,52,16).data;
+    return data.some((v, i) => i % 4 === 0 && v === 0xDD && data[i+1] === 0x33 && data[i+2] === 0);
+  };
+  assert(!ruleColor() && find('[data-region-rule-status]').textContent.includes('nicht erfüllt'), 'rule applied below the threshold');
+  states['sensor.living_room_co2'].state = '1201';
+  await wait();
+  panel.paint();
+  assert(ruleColor() && find('[data-region-rule-status]').classList.contains('rule-active'), 'condition did not colour the preview');
+  states['sensor.living_room_co2'].state = 'unavailable';
+  panel.paint();
+  assert(!ruleColor(), 'unavailable state retained the rule style');
+  states['sensor.living_room_co2'].state = '925';
+  click('test');
+  await wait();
+  assert(calls.some(call => call.action === 'test' && call.document.regions[0].entity === 'sensor.living_room_co2'), 'test lost binding');
+  assert(calls.some(call => call.action === 'test' && call.document.regions[0].decimals === 2), 'test lost rounding');
+  assert(calls.some(call => call.action === 'test' && call.document.regions[0].unit_source === 'custom' &&
+    call.document.regions[0].unit_text.trim() === '°C' && call.document.regions[0].unit_space === false),
+    'clock test lost the selected unit options');
+  assert(calls.some(call => call.action === 'test' && call.document.regions[0].rules[0].threshold === '1200'), 'clock test lost the rule');
+  assert(!Object.keys(apps).length, 'test unexpectedly published');
+  click('add-bar');
+  input('[data-field="entity"]','sensor.living_room_co2');
+  input('[data-field="max"]','2000');
+  input('[data-box="1"]','13');
+  const grid = find('#grid');
+  const right = find('.selected [data-edge="e"]');
+  const gridWidth = grid.getBoundingClientRect().width;
+  grid.setPointerCapture = () => {};
+  right.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, pointerId:5, clientX:200, button:0}));
+  grid.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:5, clientX:200-gridWidth/52*2}));
+  grid.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:5, clientX:200-gridWidth/52*4}));
+  grid.dispatchEvent(new PointerEvent('lostpointercapture', {bubbles:true, pointerId:5}));
+  assert(find('[data-box="2"]').value === '42', 'edge resize did not snap to pixels');
+  assert(keyDown('z', root.activeElement, {ctrlKey:true}) && find('[data-box="2"]').value === '46',
+    'undo did not reverse the entire drag as one edit');
+  assert(keyDown('y', root.activeElement, {ctrlKey:true}) && find('[data-box="2"]').value === '42',
+    'redo did not restore the result of the drag');
+  const selectedLayer = panel.selected;
+  find(gradientArea + ' [data-gradient-enable]').click();
+  input(gradientArea + ' [data-gradient-index="1"] [data-gradient-field="color"]', '#aa32f0');
+  click('region-rule-add');
+  const originalBar = panel.selectedRegion;
+  const layerRow = (key) => find(`[data-layer-id="${key}"]`);
+  assert(shown('#editor-selection-bar') && find('[data-selection-meta]').textContent.includes('Balken') &&
+    find('[data-action="editor-copy-layer"]').textContent.includes('Duplizieren'), 'selected layer has no visible duplicate action');
+  find('#grid').focus();
+  assert(keyDown('d', root.activeElement, {ctrlKey:true}) && panel.draft.regions.length === 3 &&
+    root.activeElement === find('[data-action="editor-source-open"]'), 'Ctrl+D did not add and focus an independent layer');
+  click('editor-undo');
+  assert(panel.draft.regions.length === 2, 'undo did not remove the keyboard duplicate');
+  click('editor-copy-layer');
+  assert(panel.draft.regions.length === 3, 'clicking the labelled duplicate action did not add a layer');
+  click('editor-undo');
+  layerRow(panel.draft.regions[0].id).querySelector('[data-action="select"]').click();
+  assert(find('[data-selection-meta]').textContent.startsWith('Text'), 'changing the selected layer left stale canvas controls');
+  layerRow(selectedLayer).querySelector('[data-action="layer-duplicate"]').click();
+  const duplicateLayer = panel.selected;
+  assert(selectedLayer !== duplicateLayer && panel.draft.regions.at(-1).id === duplicateLayer &&
+    find('#layers .layer-item:first-child [data-action="select"]').dataset.key === duplicateLayer, 'duplicate layer has the wrong order or ID');
+  const duplicateBar = panel.selectedRegion;
+  assert(duplicateBar.type === 'bar' && duplicateBar.entity === originalBar.entity && duplicateBar.max === originalBar.max &&
+    duplicateBar.box[2] === originalBar.box[2] && duplicateBar.box[3] === originalBar.box[3] &&
+    JSON.stringify(duplicateBar.gradient) === JSON.stringify(originalBar.gradient) &&
+    JSON.stringify(duplicateBar.rules) === JSON.stringify(originalBar.rules), 'duplicate lost its bar settings');
+  assert(root.activeElement === find('[data-action="editor-source-open"]'), 'duplicate did not focus the entity picker');
+  input('[data-field="entity"]', 'sensor.hall_lux');
+  input(gradientArea + ' [data-gradient-index="1"] [data-gradient-field="color"]', '#ff8844');
+  assert(duplicateBar.entity === 'sensor.hall_lux' && originalBar.entity === 'sensor.living_room_co2' &&
+    duplicateBar.gradient.stops[1].color === '#ff8844' && originalBar.gradient.stops[1].color === '#aa32f0' &&
+    duplicateBar.rules[0] !== originalBar.rules[0], 'duplicate edits affected the original bar');
+  click('layer-backward');
+  assert(panel.draft.regions[1].id === duplicateLayer, 'moving layer backwards did not change paint order');
+  click('layer-forward');
+  assert(panel.draft.regions[2].id === duplicateLayer, 'moving layer forwards did not change paint order');
+  const layerTransfer = new DataTransfer();
+  layerRow(duplicateLayer).querySelector('[data-layer-grip]').dispatchEvent(new DragEvent('dragstart', {bubbles:true,dataTransfer:layerTransfer}));
+  const bounds = layerRow(selectedLayer).getBoundingClientRect();
+  layerRow(selectedLayer).dispatchEvent(new DragEvent('dragover', {bubbles:true,cancelable:true,clientY:bounds.bottom-1,dataTransfer:layerTransfer}));
+  assert(layerRow(selectedLayer).dataset.layerEdge === 'after', 'drop position is not visible');
+  layerRow(selectedLayer).dispatchEvent(new DragEvent('drop', {bubbles:true,cancelable:true,dataTransfer:layerTransfer}));
+  assert(panel.draft.regions[1].id === duplicateLayer && panel.draft.regions[2].id === selectedLayer &&
+    !find('[data-layer-edge]'), 'drag reordered the list differently than the paint order');
+  layerRow(selectedLayer).querySelector('[data-action="select"]').click();
+  layerRow(duplicateLayer).querySelector('[data-action="remove-region"]').click();
+  assert(panel.selected === selectedLayer && panel.draft.regions.length === 2, 'removing a duplicate lost the original layer');
+  click('add-line');
+  assert(panel.selectedRegion.type === 'line' && panel.selectedRegion.box[3] === 1, 'separator was not added as a thin line');
+  click('line-rotate');
+  input('[data-box="2"]', '2');
+  input('[data-box="3"]', '12');
+  input('[data-field="color"]', '#fcc024');
+  const [lineX,lineY,lineWidth,lineHeight] = panel.selectedRegion.box;
+  const linePixel = find('#preview').getContext('2d').getImageData(lineX+1,lineY,1,1).data;
+  assert(lineWidth === 2 && lineHeight > 2 && linePixel[0] === 0xfc && linePixel[1] === 0xc0,
+    'separator direction, thickness or color did not reach the pixel preview');
+  const lineId = panel.selected;
+  const originalLineBox = panel.selectedRegion.box.join();
+  layerRow(lineId).querySelector('[data-action="select"]').click();
+  assert(root.activeElement.dataset.key === lineId && keyDown('ArrowRight') && keyDown('ArrowDown') &&
+    panel.selectedRegion.box[0] === lineX + 1 && panel.selectedRegion.box[1] === lineY + 1 &&
+    find('[data-box="0"]').value === String(lineX + 1), 'arrow keys did not move the selected element and update its inspector');
+  assert(keyDown('z', root.activeElement, {ctrlKey:true}) && panel.selectedRegion.box[1] === lineY &&
+    panel.selectedRegion.box[0] === lineX + 1, 'undo reversed more than the last arrow key edit');
+  assert(keyDown('y', root.activeElement, {ctrlKey:true}) && panel.selectedRegion.box[1] === lineY + 1,
+    'redo missed the arrow key edit');
+  keyDown('ArrowLeft');
+  keyDown('ArrowUp');
+  assert(originalLineBox === panel.selectedRegion.box.join(), 'left or up moved the wrong distance');
+  assert(!keyDown('ArrowRight', find('[data-box="0"]')) && !keyDown('Delete', find('[data-field="entity"]')) &&
+    panel.selected === lineId && panel.selectedRegion.box.join() === originalLineBox, 'shortcut took over an editable field');
+  openPalette('[data-field="color"]', 'Akzentfarben');
+  assert(!keyDown('Delete', layerRow(lineId).querySelector('[data-action="select"]')) && panel.selected === lineId,
+    'Delete removed a layer while a dialog was open');
+  assert(!keyDown('z', layerRow(lineId).querySelector('[data-action="select"]'), {ctrlKey:true}),
+    'editor undo reacted while a dialog was open');
+  find('#panel-dialog button[value="close"]').click();
+  find('#grid').focus();
+  const lineState = JSON.stringify(panel.selectedRegion);
+  assert(keyDown('Delete') && !panel.draft.regions.some(({id}) => id === lineId) && panel.draft.regions.length === 2,
+    'Delete did not remove just the selected element');
+  assert(keyDown('Delete', root.activeElement, {repeat:true}) && panel.draft.regions.length === 2,
+    'holding Delete continued deleting layers');
+  click('editor-undo');
+  assert(panel.selected === lineId && JSON.stringify(panel.selectedRegion) === lineState && panel.draft.regions.at(-1).id === lineId,
+    'undo did not restore the deleted layer with its identity, settings, order and selection');
+  input('[data-field="color"]', '#ff8844');
+  assert(find('[data-action="editor-redo"]').disabled, 'making a new edit did not clear the redo path');
+  click('editor-undo');
+  assert(panel.selectedRegion.color === '#fcc024', 'undo did not restore the color');
+  click('editor-redo');
+  assert(panel.selectedRegion.color === '#ff8844', 'redo button did not restore the new color');
+  keyDown('Delete');
+  keyDown('z', root.activeElement, {ctrlKey:true});
+  assert(panel.selected === lineId, 'keyboard undo did not recover the deleted layer');
+  keyDown('y', root.activeElement, {ctrlKey:true});
+  assert(!panel.draft.regions.some(({id}) => id === lineId), 'keyboard redo did not remove the restored layer');
+  click('publish');
+  await wait();
+  assert(apps['tc2-livingroom'].published.name === 'Luft im Wohnzimmer', 'publish lost draft');
+  assert(apps['tc2-livingroom'].published.regions[1].box[1] === 13, 'edit lost');
+  const appName = find('[data-doc="name"]');
+  appName.focus();
+  input('[data-doc="name"]','Unveröffentlichte');
+  input('[data-doc="name"]','Unveröffentlichte Fassung');
+  assert(!keyDown('z', appName, {ctrlKey:true}) && !keyDown('y', appName, {ctrlKey:true}),
+    'editor history took over native shortcuts in a text field');
+  click('save');
+  await wait();
+  assert(apps['tc2-livingroom'].draft.name === 'Unveröffentlichte Fassung', 'draft was not saved');
+  assert(apps['tc2-livingroom'].published.name === 'Luft im Wohnzimmer', 'draft changed published app');
+  find('#grid').focus();
+  assert(keyDown('z', root.activeElement, {ctrlKey:true}) && panel.draft.name === 'Luft im Wohnzimmer' &&
+    panel.dirty && apps['tc2-livingroom'].draft.name === 'Unveröffentlichte Fassung',
+    'undo after saving changed the online draft or did not restore the last field edit as one step');
+  assert(keyDown('y', root.activeElement, {ctrlKey:true}) && panel.draft.name === 'Unveröffentlichte Fassung' && !panel.dirty,
+    'redo back to the saved version did not clear the unsaved state');
+  assert(find('[data-action="delete"] span').textContent === 'App löschen', 'saved app has wrong delete label');
+  assert(find('#layers button[aria-current]').textContent.includes('CO₂ Wohnzimmer') &&
+    find('#layers button[aria-current]').title === 'sensor.living_room_co2', 'layer label lost selected entity');
+  click('overview');
+  click('overview');
+  find('[data-action="open"][data-key="tc2-livingroom"]').click();
+  assert(shown('.app-settings [data-doc="name"]'), 'saved app settings are collapsed');
+  find('.editor-options summary').click();
+  assert(shown('.editor-options [data-action="automation-id"]'), 'app actions menu did not open');
+  find('.editor-options [data-action="automation-id"]').click();
+  assert(find('#panel-dialog').open && find('#panel-dialog input').value === 'tc2-livingroom', 'app automation ID dialog is missing');
+  find('#panel-dialog button[value="close"]').click();
+  await wait();
+  find('#connection').click();
+  assert(shown('#diagnostic-links') && root.querySelectorAll('.diagnostic-link').length === 3, 'diagnostic links are not separate');
+  assert(find('.diagnostic-link:nth-child(1)').textContent.includes('Nicht erreichbar'), 'broker state not visible');
+  assert(find('.diagnostic-link:nth-child(3)').textContent.includes('Verbunden'), 'HTTP state was confused with MQTT broker state');
+  diagnoseState.last_rejection = {kind:'rejected',operation:'rotation_order',detail:'Gerät antwortete mit 422',count:2,at:'2026-11-26T14:01:00Z'};
+  diagnoseState.history.unshift(diagnoseState.last_rejection);
+  await panel.refresh();
+  assert(find('.diagnostic-rejection').textContent.includes('Reihenfolge speichern'), 'last rejected command not visible');
+  assert(find('#diagnostics-history').textContent.includes('2×'), 'repeated errors not summarised');
+  click('diagnostics-sync');
+  await wait();
+  assert(find('#diagnostics-history li').textContent.includes('1 App wiederhergestellt'), 'manual sync result not shown');
+  assert(calls.some(call => call.action === 'sync_now'), 'manual sync did not call Home Assistant');
+  click('controls');
+  assert(root.querySelectorAll('[data-input-action]').length === 4 && find('[data-input-action="knob_hold"]'),
+    'rotary gestures are missing');
+  assert(root.querySelectorAll('#input-device .input-choice').length === 4 &&
+    find('#input-device [data-key="knob"]').textContent.includes('Drehknopf') && !find('.device-matrix'),
+    'the diagram was not replaced with labeled input controls');
+  find('[data-action="inputs-profile"][data-key="brightness"]').click();
+  assert(find('[data-input-action="clockwise"]').value === 'brighter' &&
+    find('[data-input-action="knob_hold"]').value === 'mute', 'fixed brightness profile is missing');
+  find('[data-action="inputs-select"][data-key="left"]').click();
+  assert(find('[data-input-action="left_hold"]'), 'button does not offer a hold assignment');
+  find('[data-action="inputs-select"][data-key="knob"]').click();
+  input('[data-input-action="knob"]', 'run_script');
+  assert(shown('[data-input-target="knob"]') && !find('[data-input-target="left"]'), 'input targets are not contextual');
+  input('[data-input-target="knob"]', 'script.goodnight');
+  input('[data-input-action="clockwise"]', 'louder');
+  click('inputs-save');
+  await wait();
+  assert(controlsState.bindings.knob.target === 'script.goodnight' && controlsState.bindings.clockwise.action === 'louder', 'physical input bindings were not saved');
+  click('inputs-navigation');
+  assert(find('#panel-dialog').open && !controlsState.blocked, 'native navigation was changed without confirmation');
+  find('#panel-dialog button[value="cancel"]').click();
+  await wait();
+  assert(!controlsState.blocked, 'cancel applied the global navigation setting');
+  click('inputs-navigation');
+  find('#panel-dialog button[value="confirm"]').click();
+  await wait();
+  assert(controlsState.blocked, `global navigation setting was not saved · dialog=${find('#panel-dialog').open}/${find('#panel-dialog').returnValue} · ${find('#notice').textContent}`);
+  controlsState.recent = [{gesture:'clockwise', steps:3, status:'done', action:'louder', at:'2026-11-26T14:00:00Z'}];
+  await panel.refresh();
+  assert(find('#input-recent').textContent.includes('3 Schritte') && find('#input-recent').textContent.includes('Ausgeführt'), 'input monitor was not updated');
+  click('overview');
+  find('[data-action="open"][data-key="tc2-livingroom"]').click();
+  find('.editor-options summary').click();
+  click('delete');
+  assert(find('#panel-dialog').open, 'app delete confirmation missing');
+  find('#panel-dialog button[value="cancel"]').click();
+  await wait();
+  assert(apps['tc2-livingroom'].published && !calls.some(call => call.action === 'delete'), 'cancel deleted the app');
+  click('overview');
+  await panel.frame();
+  assert(find('#active-app').textContent === 'Luft im Wohnzimmer', 'raw identifier shown for managed app');
+  const dashboard = find('.dashboard').getBoundingClientRect();
+  const live = find('.dashboard-live').getBoundingClientRect();
+  assert(Math.abs(dashboard.width - live.width) <= 1 && live.bottom <= find('.dashboard-apps').getBoundingClientRect().top,
+    'the live clock does not span the overview above the apps');
+  assert(shown('#rotation-order .app-tile') && shown('#rotation-hidden .app-tile') &&
+    getComputedStyle(find('#rotation-order')).display === 'grid', 'active and hidden apps are not tiles');
+  display.source = 'schedule';
+  display.power = false;
+  await panel.refresh();
+  assert(find('#live-power-state').textContent.includes('Display aus · Wochenzeitplan') &&
+    !find('#live-power-state a, #live-power-state button'), 'schedule reason is not readable as status');
+  display.power = true;
+  delete display.source;
+  await panel.refresh();
+  click('order-down');
+  await wait();
+  assert(find('#rotation-order li strong').textContent === 'Date', 'overview arrows did not reorder');
+  await panel.refresh();
+  assert(find('#rotation-order li strong').textContent === 'Date', 'refresh lost overview order');
+  click('overview');
+  assert(find('#rotation-order li strong').textContent === 'Date', 'saved order was not kept across tabs');
+  assert(calls.some(call => call.action === 'rotation_order' && call.expected.join() === 'Time,Date' && call.order.join() === 'Date,Time'), 'overview did not send order');
+  input('[data-manual-brightness]','34');
+  click('display-brightness');
+  await wait();
+  assert(display.brightness === 34, 'overview brightness did not save');
+  click('display-power');
+  await wait();
+  assert(display.power === false, 'overview display switch failed');
+  input('[data-dashboard-volume]', '32');
+  click('display-volume');
+  await wait();
+  assert(display.volume === 32, 'overview volume did not save');
+  click('overview');
+  assert(getComputedStyle(find('#order-actions')).display === 'none', 'order actions visible without changes');
+  assert(find('#rotation-order li strong').textContent === 'Date', 'wrong initial order');
+  assert(find('#rotation-hidden li strong').textContent === 'Status', 'missing hidden app');
+  assert(!shown('[data-action="rotation-fix"][data-key="Date"]'), 'secondary actions visible before opening');
+  find('[data-action="rotation-fix"][data-key="Date"]').closest('details').open = true;
+  assert(shown('[data-action="rotation-fix"][data-key="Date"]'), 'secondary actions menu does not open');
+  const transfer = new DataTransfer();
+  find('[data-slot-grip="1"]').dispatchEvent(new DragEvent('dragstart', {bubbles:true, dataTransfer:transfer}));
+  find('[data-slot-index="0"]').dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer:transfer}));
+  await wait();
+  assert(find('#rotation-order li strong').textContent === 'Time', 'drag did not reorder');
+  assert(getComputedStyle(find('#order-actions')).display === 'none', 'order actions remained visible after save');
+  assert(calls.some(call => call.action === 'rotation_order' && call.expected.join() === 'Date,Time' && call.order.join() === 'Time,Date'), 'wrong reorder payload');
+  find('[data-action="rotation-fix"][data-key="Date"]').click();
+  await wait();
+  assert(rotation.running === false && !find('[data-action="rotation-resume"]').hidden, 'fix mode absent');
+  click('rotation-resume');
+  await wait();
+  assert(rotation.running === true, 'resume did not enable rotation');
+  find('[data-action="rotation-show"][data-key="Time"]').click();
+  await wait();
+  assert(active === 'Time' && rotation.running === true, 'show action did not return to loop');
+  find('[data-action="rotation-disable"][data-key="Date"]').click();
+  await wait();
+  assert(find('[data-action="rotation-enable"][data-key="Date"]'), 'app did not move into hidden list');
+  assert(shown('[data-action="order-undo"]'), 'hide has no undo');
+  click('order-undo');
+  await wait();
+  assert(find('[data-action="rotation-show"][data-key="Date"]'), 'app did not return to visible list');
+  find('[data-action="rotation-enable"][data-key="Status"]').click();
+  await wait();
+  assert(shown('[data-action="rotation-disable"][data-key="Status"]'), 'hide action requires opening a menu');
+  click('order-down');
+  await wait();
+  const savedOrder = calls.filter(call => call.action === 'rotation_order').at(-1);
+  assert(savedOrder.expected.join() === 'Time,Date,Status' && savedOrder.order.join() === 'Date,Time,Status',
+    'changed visibility was not included in validation');
+  click('order-undo');
+  await wait();
+  assert(find('#rotation-order li strong').textContent === 'Time', 'undo did not restore the previous order');
+  click('program-timing');
+  assert(find('#panel-dialog').open, 'rotation timing did not open from the programme');
+  input('[data-timing="appDurationMs"]','8.25');
+  input('[data-timing="transitionDurationMs"]','0.4');
+  input('[data-timing="transitionEffect"]','Slide');
+  await panel.refresh();
+  assert(find('[data-timing="appDurationMs"]').value === '8.25', 'poll lost timing input');
+  click('timing-save');
+  await wait();
+  assert(rotation.transitionEffect === 'Slide' && rotation.appDurationMs === 8250 && rotation.transitionDurationMs === 400 &&
+    !find('#panel-dialog').open, 'timing did not save and return to the programme');
+  click('overview');
+  find('[data-action="app-times-open"][data-key="Time"]').click();
+  click('app-times-add');
+  input('[data-plan-field="at"]', '22:00');
+  input('[data-plan-field="until"]', '05:30');
+  const monday = find('[data-weekday="0"]');
+  monday.checked = false;
+  monday.dispatchEvent(new Event('input', {bubbles:true}));
+  click('app-times-save');
+  await wait();
+  find('[data-action="app-times-open"][data-key="Date"]').click();
+  input('[data-app-visibility-field="mode"]', 'show_when');
+  click('app-times-save');
+  assert(find('#app-times-status').textContent.includes('Bedingung 1'), 'an empty visibility condition was accepted');
+  const firstCondition = '[data-visibility-condition="0"]';
+  input(firstCondition + ' [data-app-visibility-field="entity"]', 'sensor.living_room_co2');
+  input(firstCondition + ' [data-app-visibility-field="operator"]', 'above');
+  input(firstCondition + ' [data-app-visibility-field="threshold"]', '1,5');
+  click('app-times-condition-add');
+  input('[data-app-visibility-field="match"]', 'any');
+  const secondCondition = '[data-visibility-condition="1"]';
+  input(secondCondition + ' [data-app-visibility-field="entity"]', 'binary_sensor.motion');
+  input(secondCondition + ' [data-app-visibility-field="threshold"]', 'on');
+  await panel.refresh();
+  assert(find(firstCondition + ' [data-app-visibility-field="threshold"]').value === '1,5', 'refresh lost a rule draft');
+  click('app-times-save');
+  await wait();
+  assert(plan.visibility_rules.length === 1 && plan.visibility_rules[0].app === 'Date' &&
+    plan.visibility_rules[0].match === 'any' && plan.visibility_rules[0].conditions[0].threshold === '1.5' &&
+    plan.visibility_rules[0].conditions[1].threshold === 'on', 'visibility rule was not saved');
+  const dateApp = inventory.find(row => row.name === 'Date');
+  Object.assign(dateApp, { enabled:false, inLoop:false, manualEnabled:true, visibilityRule:true, ruleHidden:true, ruleUnavailable:true });
+  await panel.refresh();
+  const ruleTile = find('#rotation-order .rule-hidden');
+  assert(ruleTile?.textContent.includes('Durch Regel ausgeblendet') && ruleTile.textContent.includes('Zustand fehlt'),
+    'the disabled app disappeared or lacked its reason');
+  assert(shown('#rotation-order [data-action="rotation-disable"][data-key="Date"]') &&
+    ruleTile.querySelector('[data-action="rotation-show"]').disabled, 'app auto-visibility overwrote manual intent or direct show');
+  assert(!find('#rotation-hidden [data-key="Date"]'), 'conditional app duplicated in the manually hidden section');
+  Object.assign(dateApp, {enabled:true, inLoop:true, ruleHidden:false, ruleUnavailable:false});
+  await panel.refresh();
+  click('display');
+  assert(find('#display-current-power').textContent === (display.power ? 'An' : 'Aus') &&
+    find('#display-current-brightness').textContent === `${display.brightness} %`, 'display page does not show the live state');
+  assert(shown('#brightness-automation') && shown('#power-automation') && shown('#display-controls') &&
+    !find('[data-timing]'), 'display controls and both weekly plan groups should be directly accessible');
+  assert(!shown('[data-power-control="entity"]'), 'power entity shown in manual mode');
+  find('[data-power-control="mode"][value="motion"]').click();
+  assert(shown('[data-power-control="off_delay"]'), 'motion delay missing');
+  input('[data-power-control="entity"]', 'binary_sensor.motion');
+  input('[data-power-control="off_delay"]', '95');
+  assert(!shown('[data-sensor="full_lux"]'), 'calibration shown without a sensor');
+  input('[data-sensor="entity"]', 'sensor.hall_lux');
+  assert(shown('[data-sensor="full_lux"]'), 'lux calibration not shown');
+  input('[data-sensor="full_lux"]', '500');
+  find('[data-action="plan-add"][data-key="brightness"]').click();
+  input('[data-plan-field="brightness-mode"]', 'sensor');
+  assert(!find('[data-plan-field="brightness"]'), 'fixed brightness shown in sensor mode');
+  find('[data-action="plan-add"][data-key="power"]').click();
+  input('.plan-rule:last-of-type [data-plan-field="until"]', '23:15');
+  assert(find('#power-rules details[open] [data-plan-summary-time]').textContent.includes('23:15'), 'collapsed schedule summary is stale');
+  await panel.refresh();
+  click('plan-save');
+  await wait();
+  assert(plan.sensor.entity === 'sensor.hall_lux' && plan.sensor.full_lux === 500, 'lux sensor preferences lost');
+  assert(plan.rules[0].until === '05:30' && !plan.rules[0].days.includes(0), 'app window or weekday was lost');
+  assert(plan.visibility_rules[0].app === 'Date' && plan.visibility_rules[0].conditions.length === 2,
+    'saving display settings removed app visibility conditions');
+  assert(plan.rules[1].value === 'sensor', 'sensor mode was lost in timed rule');
+  assert(plan.rules[2].until === '23:15' && plan.rules[2].value === true, 'power window end was lost');
+  assert(plan.power_control.off_delay === 95 && plan.power_control.entity === 'binary_sensor.motion', 'display sensor setting was lost');
+  display.automation = {power:{rule:plan.rules[2].id,state:'effective',phase:'end'},
+    brightness:{rule:plan.rules[1].id,state:'manual',phase:'start'}};
+  await panel.refresh();
+  assert(find('#power-rules [data-plan-live]:not([hidden])').textContent === 'Rückschaltung wirksam' &&
+    find('#brightness-rules [data-plan-live]:not([hidden])').textContent === 'Manuell übersteuert',
+    'current schedule rule or manual override missing');
+  click('display-sensor');
+  await wait();
+  assert(display.mode === 'sensor', 'manual sensor mode failed');
+  inventory.splice(1, 0, {name:'tc2-livingroom',slot:1,present:true,origin:'pushed',editable:true,
+    enabled:false,inLoop:false,scheduledHidden:true});
+  await panel.refresh();
+  click('overview');
+  const hiddenManaged = find('#rotation-order .scheduled-hidden');
+  assert(hiddenManaged?.textContent.includes('Durch Zeitplan ausgeblendet'), 'missing schedule-hidden row');
+  assert(!find('#rotation-hidden').textContent.includes('Wohnzimmer'), 'schedule-hidden app duplicated');
+  assert(hiddenManaged.querySelector('[data-action="rotation-show"]').disabled, 'hidden app can be shown');
+  assert(find('[data-app-duration]').value === '8', 'published duration not shown');
+  find('[data-app-duration]').focus();
+  input('[data-app-duration]','12');
+  await panel.refresh();
+  assert(find('[data-app-duration]').value === '12', 'poll removed inline duration edit');
+  click('rotation-duration');
+  await wait();
+  assert(apps['tc2-livingroom'].published.duration === 12 && apps['tc2-livingroom'].draft.duration === 8, 'duration save did not stay separate');
+  click('warnings');
+  assert(find('#notification-now').textContent.includes('Keine aktive Benachrichtigung'), 'quiet notification overview is missing');
+  assert(find('.tabs [data-action="warnings"]').textContent.includes('Benachrichtigungen') &&
+    find('.tabs [data-action="display"]').textContent.includes('Display & Zeitpläne') &&
+    find('.tabs [data-action="overview"]').textContent.includes('Übersicht & Apps') &&
+    !find('.automation-links'), 'separate main navigation is missing');
+  click('warning-new');
+  input('[data-warning="name"]','CO₂-Warnung');
+  input('[data-warning="entity"]','sensor.living_room_co2');
+  input('[data-warning="threshold"]','1200');
+  input('[data-warning="end"]','duration');
+  assert(!find('#warning-duration').hidden, 'warning duration did not appear');
+  assert(!find('[data-channel-mode="sound_timing"]'), 'sound time settings shown while muted');
+  assert(shown('#warning-preview') && shown('[data-warning="sound"]'), 'warning sections not on one page');
+  const previousAppDraft = panel.draft;
+  const previousAppHistory = panel.editorHistory;
+  click('warning-layout-open');
+  assert(find('#preview') && find('[data-action="add-chart"]') && find('[data-field="entity"]').value === 'sensor.living_room_co2',
+    'warning did not open the shared editor with the default trigger reading');
+  assert(!find('[data-action="publish"]') && !find('[data-doc="duration"]'), 'app publication options shown for a notification');
+  assert(find('[data-action="editor-undo"]').disabled, 'notification editor inherited app undo steps');
+  input('[data-field="unit_source"]', 'custom');
+  input('[data-field="unit_text"]', 'ppm CO₂');
+  find('[data-field="unit_space"]').click();
+  click('add-line');
+  input('[data-field="color"]', '#ff8800');
+  find('#grid').focus();
+  assert(keyDown('ArrowRight') && panel.selectedRegion.box[0] === 11, 'notification editor did not move a layer with the keyboard');
+  assert(keyDown('z', root.activeElement, {ctrlKey:true}) && panel.selectedRegion.box[0] === 10,
+    'notification editor did not undo a move');
+  assert(keyDown('y', root.activeElement, {ctrlKey:true}) && panel.selectedRegion.box[0] === 11,
+    'notification editor did not redo a move');
+  click('add-bar');
+  input('[data-field="entity"]', 'sensor.hall_lux');
+  click('add-chart');
+  input('[data-field="entity"]', 'sensor.living_room_co2');
+  await wait();
+  click('test');
+  await wait();
+  assert(calls.some(call => call.action === 'warning_test' && call.warning.layout.regions.length === 4),
+    'shared editor test did not use the notification path and all layers');
+  click('warning-layout-apply');
+  assert(panel.draft === previousAppDraft && panel.editorHistory === previousAppHistory && find('#warning-preview') &&
+    find('[data-warning="threshold"]').value === '1200' && Object.keys(warningRecords).length === 0,
+    'app draft, notification settings or staged layout were lost after using the shared editor');
+  await wait();
+  input('[data-warning="sound"]','ding');
+  assert(shown('[data-channel-mode="sound_timing"]'), 'sound time settings missing');
+  find('[data-channel-mode="sound_timing"][value="scheduled"]').click();
+  input('[data-channel="sound_timing"] [data-window-field="at"]','10:30');
+  click('warning-sound-test');
+  await wait();
+  assert(calls.some(call => call.action === 'warning_sound_test' && call.sound === 'ding'), 'sound preview not sent to clock');
+  input('[data-warning="sound"]','tc002:speech');
+  assert(shown('[data-warning="speech"]') && find('[data-action="warning-sound-test"]').disabled,
+    'speech requires nonempty text');
+  input('[data-warning="speech"]','Die Tür ist offen.');
+  click('warning-sound-test');
+  await wait();
+  assert(calls.some(call => call.action === 'warning_sound_test' && call.sound === 'tc002:speech' &&
+    call.speech === 'Die Tür ist offen.'), 'speech preview not sent to clock');
+  input('[data-warning="sound"]','ding');
+  assert(shown('[data-warning="wake"]') && find('[data-warning="wake"]').value === 'keep-off', 'display-off policy is not explicit');
+  input('[data-warning="wake"]','wake');
+  find('[data-channel-mode="display_timing"][value="off"]').click();
+  assert(!find('#warning-preview'), 'preview shown with display output off');
+  find('[data-channel-mode="display_timing"][value="scheduled"]').click();
+  input('[data-channel="display_timing"] [data-window-field="at"]','08:15');
+  find('[data-action="warning-window-add"][data-key="display_timing"]').click();
+  assert(root.querySelectorAll('[data-channel="display_timing"]').length === 2, 'cannot add a second display window');
+  find('[data-channel="display_timing"]:last-child [data-action="warning-window-remove"]').click();
+  const pixels = find('#warning-preview').getContext('2d').getImageData(0,0,52,16).data;
+  assert(pixels[0] === 255 && pixels[1] === 0 && pixels.some((channel, i) => i % 4 === 1 && channel === 255), 'warning preview is not white text on red');
+  click('warning-test');
+  await wait();
+  assert(calls.some(call => call.action === 'warning_test' && call.warning.threshold === '1200'), 'warning test did not use current layout');
+  assert(Object.keys(warningRecords).length === 0, 'test created a rule');
+  click('warning-save');
+  await wait();
+  assert(find('#warning-list').textContent.includes('CO₂-Warnung'), 'warning not shown after save');
+  assert(shown('[data-delivery-display]') && find('[data-delivery-display]').textContent === 'Display ist aus' &&
+    find('[data-delivery-sound]').textContent === 'Ausserhalb des Zeitfensters', 'notification does not explain each output channel');
+  const posted = calls.find(call => call.action === 'warning_save').warning;
+  const reading = posted.layout.regions[0];
+  assert(reading.unit_source === 'custom' && reading.unit_text === 'ppm CO₂' && reading.unit_space === false,
+    'notification lost custom unit formatting');
+  assert(posted.entity === 'sensor.living_room_co2' && posted.layout.regions.find(item => item.type === 'bar').entity === 'sensor.hall_lux' &&
+    posted.layout.regions.some(item => item.type === 'chart'), 'notification lost its independent layout entities');
+  assert(posted.display_timing.windows[0].at === '08:15' && posted.sound_timing.windows[0].at === '10:30', 'separate channel schedules lost');
+  assert(posted.wake === true && posted.sound === 'ding', 'display wake policy was not saved independently of the tone');
+  warningStates[posted.id] = {ended:false};
+  warningDelivery[posted.id] = {display:'showing',sound:'played'};
+  await panel.refresh();
+  assert(find('#notification-now').textContent.includes('CO₂-Warnung') &&
+    find('#notification-now [data-state="effective"]').textContent === 'Auf der Uhr' &&
+    shown('#notification-now [data-action="warning-ack"]'), 'active notification missing from the live panel');
+  warningStates[posted.id] = {ended:true};
+  delete warningDelivery[posted.id];
+  await panel.refresh();
+  find('#notification-id').click();
+  assert(find('#panel-dialog input').value === posted.id, 'notification automation ID is missing');
+  find('#panel-dialog button[value="close"]').click();
+  await wait();
+  assert(find('[data-action="warning-save"]').disabled, 'save still active after saving');
+  click('warning-layout-open');
+  click('layout-library');
+  await wait();
+  find('[data-action="layout-template-open"][data-key="qa-design"]').click();
+  await wait();
+  assert(find('[data-action="layout-import-draft"]').textContent.includes('Benachrichtigung'), 'template route offers to create an app');
+  input('[data-layout-binding]', 'sensor.hall_lux');
+  click('layout-import-draft');
+  await wait();
+  assert(panel.draft.name === 'CO₂-Warnung' && panel.draft.regions[0].entity === 'sensor.hall_lux' && !apps['qa-imported'],
+    'template did not replace only the selected notification layout');
+  click('warning-layout-back');
+  find('#panel-dialog button[value="confirm"]').click();
+  await wait();
+  assert(panel.warningDraft.layout.regions.length === 4 && !panel.warningDirty && panel.draft === previousAppDraft,
+    'discarding a template changed the saved notification or app');
+  click('overview');
+  find('[data-action="open"][data-key="tc2-livingroom"]').click();
+  find('.editor-options summary').click();
+  click('layout-template-save');
+  await wait();
+  click('layout-library');
+  await wait();
+  assert(shown('[data-template-preview="qa-design"]') && find('.template-gallery').textContent.includes('CO₂-Farbskala'),
+    'designed templates are not showcased with a real preview');
+  input('#template-query', 'co2 farbskala');
+  assert(shown('[data-template-preview="qa-design"]') && !shown('[data-template-preview="qa-trio"]') &&
+    find('#template-search-feedback').textContent === '1 Treffer', 'template search did not match the description or CO₂ spelling');
+  input('#template-query', '');
+  assert(['qa-trio','qa-pair'].map((key) => find(`[data-template-preview="${key}"]`).closest('section').querySelector('h3').textContent).join() ===
+    'Drei Werte,Zwei Werte', 'templates with multiple readings are not grouped');
+  find('[data-action="layout-template-open"][data-key="qa-trio"]').click();
+  await wait();
+  assert([...root.querySelectorAll('.layout-binding strong')].map((label) => label.textContent).join() === 'CO₂,Beleuchtungsstärke,Luftfeuchte',
+    'the template mapping does not show three distinct labels');
+  click('layout-library');
+  await wait();
+  find('[data-action="layout-template-open"][data-key="qa-design"]').click();
+  await wait();
+  assert(shown('[data-layout-example]') && !find('[data-layout-binding]').value, 'illustrative values are not distinguished from real entities');
+  const templateValues = () => find('#layout-preview').getContext('2d').getImageData(0,0,52,16).data.join();
+  const beforeMapping = templateValues();
+  input('[data-layout-binding]', 'sensor.living_room_co2');
+  assert(!shown('[data-layout-example]') && templateValues() !== beforeMapping, 'live values did not replace sample values');
+  click('layout-library');
+  await wait();
+  find('.template-filters [data-key="basics"]').click();
+  assert(find('.template-gallery').textContent.includes('Meine Vorlagen') && shown('[data-template-preview="qa-template"]') &&
+    !shown('[data-template-preview="qa-design"]'),
+    'template gallery is missing the custom group or the rendered layout preview');
+  find('[data-action="layout-template-open"][data-key="qa-template"]').click();
+  await wait();
+  assert(shown('#layout-preview') && find('[data-layout-binding]').value === 'sensor.living_room_co2', 'mapped template preview missing');
+  click('layout-library');
+  const importTransfer = new DataTransfer();
+  importTransfer.items.add(new File([JSON.stringify(layoutFile)], 'test.json', {type:'application/json'}));
+  const upload = find('#layout-file');
+  upload.files = importTransfer.files;
+  upload.dispatchEvent(new Event('change', {bubbles:true}));
+  for (let attempt = 0; attempt < 24 && !find('[data-layout-binding]'); attempt++) await wait();
+  assert(find('[data-layout-binding]')?.value === 'sensor.living_room_co2', 'import lost preselected entity');
+  input('[data-layout-binding]', 'sensor.hall_lux');
+  click('layout-import-draft');
+  await wait();
+  assert(apps['qa-imported'].published === null && apps['qa-imported'].draft.regions[0].entity === 'sensor.hall_lux', 'import did not remain a mapped draft');
+  assert(find('#editor-app-title').textContent === 'Importierter Messwert', 'import did not open editor');
+  assert(find('.editor-options [data-action="delete"]').textContent.includes('Entwurf löschen'),
+    'saved draft was presented as a published app');
+  click('layout-app-export');
+  assert(find('[name="layout-privacy"]:checked').value === 'portable', 'sharing exposed entity IDs by default');
+  find('[name="layout-privacy"][value="original"]').click();
+  const nativeAnchorClick = HTMLAnchorElement.prototype.click;
+  let downloaded;
+  HTMLAnchorElement.prototype.click = function () { downloaded = this.download; };
+  click('layout-download');
+  await wait();
+  HTMLAnchorElement.prototype.click = nativeAnchorClick;
+  assert(downloaded?.endsWith('.json'), 'export did not offer a JSON download');
+  assert(calls.some(call => call.action === 'layout_export' && call.include_entities), 'original IDs option was not passed to export');
+  click('layout-library');
+  click('layout-native-open');
+  input('#native-app-name', 'Aus AWTRIX');
+  input('#native-app-json', JSON.stringify({text:'Test',effect:'Plasma'}));
+  click('layout-native-preview');
+  await wait();
+  assert(shown('#layout-preview') && find('.native-notes').textContent.includes('effect'), 'native import preview or notes missing');
+  assert(calls.some(call => call.action === 'native_prepare' && call.shared.text === 'Test'), 'native JSON was not sent for conversion');
+  find('#panel-dialog button[value="close"]').click();
+  await wait();
+  click('overview');
+  const deleteDraft = '[data-action="draft-delete"][data-key="qa-imported"]';
+  assert(shown(deleteDraft) && !find('[data-action="draft-delete"][data-key="tc2-livingroom"]'),
+    'delete shortcut is missing or offered for a published app');
+  assert(find(deleteDraft).getAttribute('aria-label') === 'Entwurf löschen' && !find(deleteDraft).textContent.includes('Löschen'),
+    'the trash shortcut should be icon-only with an accessible name');
+  find(deleteDraft).click();
+  assert(find('#panel-dialog').open && find('#dialog-title').textContent === 'Entwurf löschen?', 'draft deletion lacks confirmation');
+  find('#panel-dialog button[value="cancel"]').click();
+  await wait();
+  assert(apps['qa-imported'], 'cancel removed the draft');
+  find(deleteDraft).click();
+  find('#panel-dialog button[value="confirm"]').click();
+  await wait();
+  assert(!apps['qa-imported'] && !find(deleteDraft) &&
+    calls.some(call => call.action === 'delete_draft' && call.key === 'qa-imported' && call.revision === 1),
+    'draft-only deletion did not remove the tile and use its revision');
+  const deleteApp = '[data-action="app-delete"][data-key="tc2-livingroom"]';
+  assert(!find('[data-action="app-delete"][data-key="Time"]'), 'built-in apps must keep their normal firmware lifecycle');
+  find(deleteApp).closest('details').querySelector('summary').click();
+  assert(shown(deleteApp), 'published app cannot be deleted directly from its three-dot menu');
+  find(deleteApp).click();
+  assert(find('#dialog-title').textContent === 'App löschen?' && find('#dialog-description').textContent.includes('von der Uhr'),
+    'published deletion must confirm both effects');
+  find('#panel-dialog button[value="cancel"]').click();
+  await wait();
+  assert(apps['tc2-livingroom'].published, 'cancel removed the published app');
+  click('backup');
+  const backupTransfer = new DataTransfer();
+  backupTransfer.items.add(new File([JSON.stringify({...backupFile, padding:'x'.repeat(2100000)})], 'sicherung.json', {type:'application/json'}));
+  const backupUpload = find('#backup-file');
+  backupUpload.files = backupTransfer.files;
+  await panel.openBackupFile(backupUpload.files[0]);
+  for (let attempt = 0; attempt < 24 && !find('[data-backup-reference]'); attempt++) await wait();
+  assert(shown('#backup-preview') && find('[data-action="backup-restore"]').disabled, 'backup must preview required mapping · ' + find('#notice').textContent);
+  input('[data-backup-reference]', 'sensor.living_room_co2');
+  click('backup-restore');
+  assert(find('#panel-dialog').open && !calls.some(call => call.action === 'backup_restore'), 'restore ran without confirmation');
+  find('#panel-dialog button[value="confirm"]').click();
+  await wait();
+  assert(calls.some(call => call.action === 'backup_restore' && call.backup_token === 'fixture-upload' &&
+    call.restore_choices['tc002_backup.ref_1'] === 'sensor.living_room_co2'), 'restore missed staged backup or entity mapping');
+  assert(shown('#backup-previous'), 'rollback action not displayed');
+  backupState.pending = true;
+  await panel.refresh();
+  assert(shown('#backup-pending') && find('#backup-file').disabled, 'interrupted restore does not offer recovery');
+  click('backup-resume');
+  await wait();
+  assert(!shown('#backup-pending'), 'resume did not update restored state');
+  const clickDownload = HTMLAnchorElement.prototype.click;
+  let exportedBackup;
+  HTMLAnchorElement.prototype.click = function () { exportedBackup = this.download; };
+  click('backup-download');
+  await wait();
+  HTMLAnchorElement.prototype.click = clickDownload;
+  assert(exportedBackup?.startsWith('TC002-Sicherung-'), 'full backup download missing');
+  click('overview');
+  click('new');
+  click('icon-open');
+  await wait();
+  assert(Object.keys(offlineIcons).length >= 100 &&
+    Object.values(offlineIcons).every((icon) => icon.category && icon.pixels.length === 64 && icon.pixels.some(Boolean)),
+    'offline icon selection or pixel dimensions are invalid');
+  assert(Object.keys(homeColorArt).length === 59 && Object.keys(homeColorArt).every((key) => {
+    const icon = offlineIcons[key];
+    return icon && homeIconCategories.includes(icon.category) && new Set(icon.pixels.filter((pixel) => pixel !== null)).size > 1;
+  }), 'the new home icons are missing or not multicolored');
+  find('[data-action="icon-category"][data-key="colorful"]').click();
+  assert(root.querySelectorAll('#icon-results [data-icon-preview]').length >= 37 &&
+    find('[data-icon-preview="solarColor"]') && find('[data-icon-preview="washerColor"]'),
+    'the advertised multicolored library is not available offline');
+  assert(find('#panel-dialog').scrollWidth <= find('#panel-dialog').clientWidth + 1, 'icon gallery overflows horizontally');
+  for (const [category, key] of Object.entries({rooms:'homeLivingRoom', furniture:'homeSofa', 'smart-home':'homeMotionSensor', household:'homeDishwasher'})) {
+    find(`[data-action="icon-category"][data-key="${category}"]`).click();
+    assert(find(`[data-icon-preview="${key}"]`), `missing icon in category ${category}`);
+  }
+  find('[data-action="icon-category"][data-key="home"]').click();
+  input('#icon-filter', 'melder bewegung');
+  assert(find('[data-icon-preview="homeMotionSensor"]') && !find('[data-icon-preview="homeSofa"]'),
+    'home icon search did not match the terms independently');
+  find('[data-action="icon-category"][data-key="power"]').click();
+  input('#icon-filter','Akku');
+  assert(root.querySelectorAll('[data-action="icon-choice"]').length >= 4 &&
+    find('[data-action="icon-choice"][data-key="battery_full"]'), 'offline icon variants or category filter are missing');
+  find('[data-action="icon-choice"][data-key="battery"]').click();
+  assert(panel.draft.regions.some((item) => item.type === 'icon' && item.bitmap.name === 'Akku'), 'offline icon not embedded');
+  assert(find('[data-field="icon_size"]').value === '8', 'new icon defaults to a fixed size');
+  input('[data-field="icon_size"]', '6');
+  const footprint = () => {
+    panel.paint();
+    const rgba = find('#preview').getContext('2d').getImageData(0, 0, 20, 16).data;
+    return rgba.filter((value, index) => index % 4 === 1 && value === 0xE6).length;
+  };
+  const sixPixels = footprint();
+  input('[data-box="2"]', '16');
+  assert(sixPixels > 0 && footprint() === sixPixels, 'resizing the element changed the fixed icon');
+  const firstIconPixel = (axis) => {
+    panel.paint();
+    const rgba = find('#preview').getContext('2d').getImageData(0, 0, 20, 16).data;
+    return Math.min(...[...rgba].flatMap((value, index) => index % 4 === 1 && value === 0xE6 ?
+      [axis === 'x' ? Math.floor(index / 4) % 20 : Math.floor(index / 80)] : []));
+  };
+  assert(find('[data-field="align"][value="center"]').checked && find('[data-field="valign"][value="center"]').checked,
+    'existing icon alignment did not default to center on both axes');
+  const centered = firstIconPixel('x');
+  find('[data-field="align"][value="start"]').click();
+  assert(firstIconPixel('x') === centered - 5 && footprint() === sixPixels, 'left alignment moved or resized the wrong pixels');
+  find('[data-field="align"][value="end"]').click();
+  assert(firstIconPixel('x') === centered + 5 && panel.selectedRegion.align === 'end', 'right alignment was not reflected in the pixel preview');
+  const initialHeight = find('[data-box="3"]').value;
+  input('[data-box="3"]', '12');
+  const centeredY = firstIconPixel('y');
+  find('[data-field="valign"][value="start"]').click();
+  assert(firstIconPixel('y') === centeredY - 3 && firstIconPixel('x') === centered + 5 && footprint() === sixPixels,
+    'top alignment moved the wrong pixels');
+  find('[data-field="valign"][value="end"]').click();
+  assert(firstIconPixel('y') === centeredY + 3 && firstIconPixel('x') === centered + 5 &&
+    find('[data-field="align"][value="end"]').checked && panel.selectedRegion.valign === 'end', 'bottom alignment changed another axis');
+  find('[data-field="valign"][value="center"]').click();
+  input('[data-box="3"]', initialHeight);
+  find('[data-field="align"][value="center"]').click();
+  input('[data-field="icon_size"]', '8');
+  input('[data-box="2"]', '8');
+  input('[data-background-mode="element"]', 'solid');
+  openPalette('[data-field="background"]', 'Dunkle Flächen');
+  find('#panel-dialog button[value="close"]').click();
+  assert(panel.selectedRegion.background === '#202020', 'closing the palette changed the element background');
+  input('[data-field="background"]', '#330044');
+  assert(panel.selectedRegion.background === '#330044' &&
+    find('#preview').getContext('2d').getImageData(0, 4, 1, 1).data[2] === 0x44, 'element background is absent from the preview');
+  input('[data-background-mode="element"]', 'gradient');
+  openPalette('[data-gradient-target="element"] [data-gradient-index="1"] input[type="color"]', 'Dunkle Flächen');
+  pickColor('#4AEEE5');
+  assert(panel.selectedRegion.background_gradient.stops[1].color === '#4aeee5', 'the palette did not update the element gradient');
+  input('[data-gradient-target="element"] [data-gradient-index="1"] input[type="color"]', '#55ff22');
+  assert(find('#preview').getContext('2d').getImageData(7,4,1,1).data[1] === 0xff,
+    'element background gradient is not drawn at the element edge');
+  input('[data-background-mode="element"]', 'none');
+  const painted = find('#preview').getContext('2d').getImageData(0,0,8,16).data;
+  assert(painted.some((value,index) => index % 4 === 1 && value === 0xE6), 'icon pixels missing in editor');
+  click('icon-open');
+  await wait();
+  const pngCanvas = document.createElement('canvas');
+  pngCanvas.width = pngCanvas.height = 8;
+  const sourcePixels = pngCanvas.getContext('2d');
+  sourcePixels.fillStyle = '#ff0000';
+  sourcePixels.fillRect(0,0,4,4);
+  const data = Uint8Array.from(atob(pngCanvas.toDataURL().split(',')[1]), (character) => character.charCodeAt(0));
+  const iconTransfer = new DataTransfer();
+  iconTransfer.items.add(new File([data], 'Mein Icon.png', {type:'image/png'}));
+  const iconUpload = find('#icon-upload');
+  iconUpload.files = iconTransfer.files;
+  iconUpload.dispatchEvent(new Event('change', {bubbles:true}));
+  for (let i = 0; i < 24 && !find('[data-icon-sample]'); i++) await wait();
+  assert(root.querySelectorAll('[data-icon-sample]').length === 3, 'custom raster import previews are missing');
+  click('icon-store');
+  await wait();
+  const custom = panel.draft.regions.at(-1).bitmap;
+  assert(custom.name === 'Mein Icon' && custom.pixels[0] === 0xFF0000 && custom.pixels[63] === null, 'custom icon lost colours or transparency');
+  const originalFetch = window.fetch;
+  window.fetch = async (url, options) => {
+    assert(url.hostname === 'api.iconify.design' && options.credentials === 'omit', 'catalogue privacy options missing');
+    if (url.pathname === '/search') {
+      assert(url.searchParams.get('query') === 'battery', 'catalogue sent more than the search term');
+      assert(Number(url.searchParams.get('limit')) >= 32, 'search limit is below the catalogue minimum');
+      const catalogs = url.searchParams.get('prefixes').split(',');
+      const icons = catalogs.includes('mdi') ? ['mdi:battery', 'tabler:battery',
+        ...Array.from({length:16}, (_, i) => 'tabler:battery-' + i)] : ['fluent-emoji-flat:battery', 'noto:battery'];
+      assert(catalogs.includes('mdi') ? catalogs.includes('ph') && catalogs.includes('tabler') :
+        catalogs.includes('noto') && catalogs.includes('fluent-emoji'), 'the online search did not expand across collections');
+      return new Response(JSON.stringify({icons}), {headers:{'Content-Type':'application/json'}});
+    }
+    const colored = /^\/(fluent-emoji-flat|noto)\//.test(url.pathname);
+    assert(colored ? !url.searchParams.has('color') : url.searchParams.get('color') === '#ffffff', 'online colors are not preserved');
+    assert(url.searchParams.get('height') === '48' && !url.searchParams.has('width'), 'catalogue rasterization changed the original aspect ratio');
+    return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="12" height="12" fill="' +
+      (colored ? '#00ff00' : '#fff') + '"/>' + (colored ? '<rect x="6" y="6" width="12" height="12" fill="#ff0000"/>' : '') + '</svg>',
+      {headers:{'Content-Type':'image/svg+xml; charset=utf-8'}});
+  };
+  click('icon-open');
+  await wait();
+  input('#icon-filter','battery');
+  click('icon-search');
+  await wait();
+  for (let i = 0; i < 24 && !find('#icon-online-results [data-icon-preview]'); i++) await wait();
+  assert(shown('#icon-online-results [data-icon-preview]'), 'online result has no raster preview');
+  assert(!find('#icon-catalog') && shown('[data-icon-preview="noto:battery"]') && shown('[data-icon-preview="tabler:battery"]'),
+    'colorful and monochrome results are not shown together');
+  assert(find('#icon-online-results [data-icon-preview]').dataset.iconPreview === 'fluent-emoji-flat:battery',
+    'colorful results are not prioritized');
+  click('icon-more');
+  for (let i = 0; i < 24 && !find('[data-icon-preview="tabler:battery-15"]'); i++) await wait();
+  assert(shown('[data-icon-preview="tabler:battery-15"]') && shown('[data-icon-preview="mdi:battery"]') &&
+    !shown('[data-action="icon-more"]'), 'loading more icons replaced or failed to extend the results');
+  find('[data-action="icon-choice"][data-key="fluent-emoji-flat:battery"]').click();
+  assert(panel.iconPicked.pixels.includes(0xff0000) && panel.iconPicked.pixels.includes(0x00ff00),
+    'online icon lost its source colors');
+  find('[data-action="icon-choice"][data-key="mdi:battery"]').click();
+  assert(shown('[data-icon-sample="6"]') && shown('[data-icon-sample="8"]') && shown('[data-icon-sample="12"]'),
+    'online icon is missing fixed-size previews');
+  assert(Object.keys(panel.iconPicked.variants).join() === '6,8,12', 'online sizes were not rasterised separately');
+  click('icon-store');
+  await wait();
+  assert(panel.draft.regions.at(-1).bitmap.source === 'mdi:battery', 'online icon missing from the editable app');
+  window.fetch = originalFetch;
+  click('icon-open');
+  await wait();
+  find('[data-action="icon-category"][data-key="animated"]').click();
+  assert(root.querySelectorAll('#icon-results [data-action="icon-choice"]').length >= 3, 'animated offline library is missing');
+  find('[data-action="icon-choice"][data-key="chargeLoop"]').click();
+  const sample = find('[data-icon-sample="8"]').getContext('2d');
+  const firstFrame = sample.getImageData(0,0,16,16).data.join();
+  panel.paintIconSamples(700);
+  assert(sample.getImageData(0,0,16,16).data.join() !== firstFrame, 'animated preview does not change frames');
+  find('#panel-dialog button[value="close"]').click();
+  await wait();
+  if (window.ImageDecoder && await ImageDecoder.isTypeSupported('image/gif')) {
+    const bytes = Uint8Array.from(atob('R0lGODlhAgACAIAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQJFAAAACwAAAAAAgACAIAAAAD/AAACAwwIFAAh+QQJKAAAACwAAAAAAgACAIAAAAAA/wACAwSIFAA7'),
+      (value) => value.charCodeAt(0));
+    const animation = await rasterizeGif(new Blob([bytes], {type:'image/gif'}), 'GIF');
+    assert(animation.frames.length === 2 && animation.frames[0].pixels.join() === '16711680,,,' &&
+      animation.frames[1].pixels.join() === ',,,65280' && animation.frames[1].delay_ms === 400,
+      'GIF import lost frame timing, transparency or source colors');
+  }
+  click('region-rule-add');
+  assert(shown('[data-action="editor-source-open"]'), 'icon rule has no entity picker');
+  find('[data-editor-source-id] summary').click();
+  assert(shown('[data-field="entity"]'), 'manual entity entry cannot be opened');
+  input('[data-field="entity"]', 'binary_sensor.motion');
+  input('[data-region-rule="threshold"]', 'on');
+  input('[data-region-rule="add-effect"]', 'bitmap');
+  find('[data-action="region-rule-effect-remove"][data-key="tint"]').click();
+  click('icon-rule');
+  await wait();
+  input('#icon-filter', 'Haken');
+  find('[data-action="icon-choice"][data-key="check"]').click();
+  assert(panel.draft.regions.at(-1).rules[0].effects.bitmap.name === 'Haken' && panel.draft.regions.at(-1).bitmap.source === 'mdi:battery',
+    'conditional icon overwrote the default icon');
+  states['binary_sensor.motion'].state = 'on';
+  panel.paint();
+  const iconPreview = find('#preview').getContext('2d').getImageData(0,0,52,16).data;
+  assert(iconPreview.some((value,i) => i % 4 === 0 && value === 0x85 && iconPreview[i+1] === 0xE3), 'active rule icon missing from preview');
+  input('[data-icon-tint-mode]', 'tint');
+  input('[data-field="tint"]', '#973210');
+  click('region-rule-add');
+  input('[data-rule-index="1"] [data-region-rule="threshold"]', 'on');
+  input('[data-rule-index="1"] [data-effect-value="tint"]', '#e1543a');
+  assert(find('[data-icon-color-source]').textContent.includes('Regel 2'), 'icon colour has no rule provenance');
+  click('region-rule-preset-save');
+  click('region-rule-preset-load');
+  assert(panel.draft.regions.at(-1).rules.length === 4 &&
+    find('[data-rule-index="3"] [data-region-rule-status]').textContent.includes('Übersteuert'),
+    'independent copies or rule priority are missing');
+  click('add-chart');
+  assert(shown('[data-field="chart_type"]') && !shown('[data-field="min"]'), 'chart inspector or automatic settings missing');
+  input('[data-field="line_width"]', '3');
+  assert(panel.selectedRegion.line_width === 3 && !find('[data-field="bar_width"]'), 'line thickness control is missing');
+  input('[data-field="line_width"]', '1');
+  input('[data-field="entity"]', 'sensor.living_room_co2');
+  input('[data-field="window"]', '60');
+  input('[data-field="color"]', '#eeaaff');
+  for (let i = 0; i < 24 && !find('[data-chart-status]').textContent.includes('Verlauf aus'); i++) await wait();
+  const chartColumnHasPixels = (x) => find('#preview').getContext('2d').getImageData(x,8,1,8).data
+    .some((channel,i,data) => i % 4 === 0 && channel === 0xEE && data[i+1] === 0xAA && data[i+2] === 0xFF);
+  assert(chartColumnHasPixels(0) && chartColumnHasPixels(51) && !chartColumnHasPixels(20), 'line chart omitted data or filled a gap');
+  assert(calls.some(call => call.action === 'chart_preview' && call.queries[0].window === 60), 'chart window did not reach Recorder');
+  input('[data-field="chart_type"]', 'bar');
+  input('[data-field="scale"]', 'fixed');
+  assert(shown('[data-field="min"]') && shown('[data-field="max"]'), 'fixed range controls are hidden');
+  input('[data-field="min"]', '0');
+  input('[data-field="max"]', '1200');
+  assert(chartColumnHasPixels(50) && !chartColumnHasPixels(51), 'bars do not have pixel spacing');
+  input('[data-field="bar_width"]', '3');
+  input('[data-field="bar_gap"]', '2');
+  find('[data-editor-gradient] summary').click();
+  find('[data-gradient-enable]').click();
+  assert(shown('[data-gradient-preview]'), 'chart gradient could not be enabled');
+  click('gradient-add');
+  assert(root.querySelectorAll('[data-gradient-index]').length === 3 &&
+    find('[data-gradient-index="1"] [data-gradient-field="value"]').value === '600', 'third gradient stop is missing');
+  input('[data-gradient-index="1"] [data-gradient-field="value"]', '700');
+  input('[data-gradient-index="1"] [data-gradient-field="color"]', '#00ff00');
+  assert(find('[data-gradient-preview]').style.backgroundImage.includes('linear-gradient'), 'gradient preview was not painted');
+  click('test');
+  await wait();
+  assert(calls.some(call => call.action === 'test' && call.document.regions.at(-1).chart_type === 'bar' &&
+    call.document.regions.at(-1).max === 1200 && call.document.regions.at(-1).bar_width === 3 &&
+    call.document.regions.at(-1).bar_gap === 2 && call.document.regions.at(-1).gradient.stops[1].value === 700),
+    'clock test omitted the chart geometry or gradient');
+  input('[data-field="entity"]', 'sensor.hall_lux');
+  for (let i = 0; i < 24 && !find('[data-chart-status]').textContent.includes('Kein numerischer'); i++) await wait();
+  assert(find('[data-chart-status]').textContent.includes('Kein numerischer') && !chartColumnHasPixels(50), 'no history fallback failed');
+  const gradientCanvas = document.createElement('canvas');
+  gradientCanvas.width = 52;
+  gradientCanvas.height = 16;
+  const gradient = {enabled:true,stops:[{value:0,color:'#ff0000'},{value:50,color:'#00ff00'},{value:100,color:'#0000ff'}]};
+  const chartRegion = {id:'gradient-chart',type:'chart',chart_type:'bar',scale:'fixed',min:0,max:100,entity:'sensor.test',
+    window:60,box:[0,3,5,3],bar_width:2,bar_gap:1,color:'#ff0000',gradient};
+  const barRegion = {id:'gradient-bar',type:'bar',box:[0,0,5,2],entity:'',fixed:100,track:'#222222',color:'#ff0000',gradient};
+  drawDraft(gradientCanvas,{background:'#000000',regions:[barRegion,chartRegion]}, {},0,{},new Map(),
+    new Map([['sensor.test/60',{data:{values:[0,100]}}]]));
+  const rgb = (x,y) => [...gradientCanvas.getContext('2d').getImageData(x,y,1,1).data].slice(0,3).join(',');
+  assert(rgb(0,0) === '255,0,0' && rgb(1,0) === '128,128,0' && rgb(2,0) === '0,255,0' && rgb(4,0) === '0,0,255',
+    'progress gradient did not interpolate the colour stops');
+  assert(rgb(3,3) === '0,0,255' && rgb(3,4) === '0,255,0' && rgb(4,5) === '255,0,0' && rgb(2,5) === '0,0,0',
+    'chart gradient did not use the value scale, bar width or spacing');
+  const darkStops = { enabled:true, direction:'horizontal', smooth:true,
+    stops:[{value:0,color:'#000033'},{value:100,color:'#000033'}] };
+  drawDraft(gradientCanvas, {background:'#000000',background_gradient:darkStops,regions:[]}, {},0,{},new Map(),new Map(),
+    {brightness:33,gamma:1.9,neutral:true});
+  assert(rgb(0,0) === '0,0,51' && rgb(1,0) === '0,0,51', 'the retired smoothing option still draws a pixel pattern');
+  drawDraft(gradientCanvas, {background:'#261239',regions:[]}, {},0,{},new Map(),new Map(),{brightness:33,gamma:1.9,neutral:true});
+  assert(rgb(0,0) === '40,18,57', 'the dark violet background did not gain the minimum red component');
+  find('.device-menu').open = true;
+  click('app-config-list');
+  assert(find('#app-config-content .layout-library').textContent.includes('Uhrzeit (Time)'), 'configurable built-in not listed');
+  const openSettings = () => find('#app-config-content [data-action="app-config-open"]').click();
+  openSettings();
+  await wait();
+  assert(find('[data-app-setting="clockFace"]').value === 'sheet' && find('[data-config-global]').checked, 'existing clock settings missing');
+  input('[data-app-setting="clockFace"]', 'ring');
+  assert(!find('[data-action="app-config-save"]').disabled, 'valid settings change could not be saved');
+  click('app-config-close');
+  assert(!calls.some(call => call.action === 'app_config_save'), 'settings were written when closing');
+  click('app-config-list');
+  openSettings();
+  await wait();
+  assert(find('[data-app-setting="clockFace"]').value === 'sheet', 'discarded settings survived reload');
+  input('[data-app-setting="clockFace"]', 'big');
+  find('[data-config-global]').click();
+  input('input[type="color"][data-app-setting="timeColor"]', '#012345');
+  root.querySelectorAll('.app-config-group summary')[1].click();
+  find('[data-app-setting="weekdayBar.weekendDays"][value="sunday"]').click();
+  click('app-config-save');
+  await wait();
+  const settingsRequest = calls.find(call => call.action === 'app_config_save');
+  assert(settingsRequest.app_config.clockFace === 'big' && settingsRequest.app_config.timeColor === 0x012345 &&
+    settingsRequest.app_config['weekdayBar.weekendDays'].join(',') === 'saturday' &&
+    settingsRequest.app_config_expected.clockFace === 'sheet' && !('timeShowSeconds' in settingsRequest.app_config),
+    'settings patch did not keep the expected values and changed fields');
+  assert(find('[data-app-config-message]').textContent === 'Auf der Uhr gespeichert.' &&
+    find('[data-app-setting="clockFace"]').value === 'big', 'saved clock readback did not populate the form');
+  const screenshotPage = new URL(location.href).searchParams.get('view');
+  if (screenshotPage !== 'app-settings') click('app-config-close');
+  if (!screenshotPage) {
+    click('workspace-search');
+    input('#workspace-query', 'messwerttrio');
+    keyDown('Enter', find('#workspace-query'));
+    await wait();
+    assert(shown('#layout-preview') && find('#dialog-title').textContent === 'Messwerttrio',
+      'workspace search could not open a template directly');
+    find('#panel-dialog button[value="close"]').click();
+    const key = 'qa-conflict';
+    const remote = structuredClone(designFile.document);
+    apps[key] = {draft:{...remote,name:'Aktuelle Fassung'},published:null,revision:2};
+    const local = {...remote, name:'Mein Entwurf'};
+    panel.openEditor(key, local, 1);
+    input('[data-doc="name"]', 'Lokale Änderung');
+    await panel.refresh();
+    assert(shown('#editor-conflict') && find('[data-action="publish"]').disabled &&
+      find('[data-action="save"]').disabled && panel.draft.name === 'Lokale Änderung', 'revision conflict was not exposed before saving');
+    click('editor-conflict-copy');
+    assert(panel.key === null && panel.draft.name === 'Lokale Änderung (Kopie)' && !shown('#editor-conflict') &&
+      apps[key].draft.name === 'Aktuelle Fassung', 'recovering a conflict overwrote the original or lost the local draft');
+    panel.openEditor(key, local, 1);
+    input('[data-doc="name"]', 'Andere Änderung');
+    click('editor-conflict-reload');
+    find('#panel-dialog button[value="confirm"]').click();
+    await wait();
+    assert(panel.key === key && panel.draft.name === 'Aktuelle Fassung' && !panel.dirty && !shown('#editor-conflict'),
+      'choosing the server revision did not reload the saved draft');
+    delete apps[key];
+    await panel.refresh();
+    assert(shown('#editor-conflict') && !shown('[data-action="editor-conflict-reload"]') &&
+      shown('[data-action="editor-conflict-copy"]') && panel.draft.name === 'Aktuelle Fassung',
+      'an externally deleted app did not retain the option to recover the open layout');
+  }
+  if (screenshotPage === 'editor') { panel.page = 'editor'; panel.renderPage(); }
+  else if (screenshotPage === 'templates') click('layout-library');
+  else if (screenshotPage === 'warning-editor' || screenshotPage === 'warning-form') {
+    click('warnings');
+    if (!panel.warningDraft) { click('warning-open'); await wait(); }
+    if (screenshotPage === 'warning-editor') click('warning-layout-open');
+  }
+  else if (screenshotPage && screenshotPage !== 'app-settings' && screenshotPage !== 'warnings') click(screenshotPage);
+  if (screenshotPage) { await wait(); window.scrollTo(0, 0); }
+  document.querySelector('output').textContent = 'PASS search, layout limits, editor history, conflicts, live frames, notifications and backup';
+  }
+} catch (error) { document.querySelector('output').textContent = `FAIL ${error.message} ${error.stack?.split('\n')[1]?.trim() || ''}`; }
+</script>

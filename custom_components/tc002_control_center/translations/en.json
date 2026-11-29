@@ -1,0 +1,95 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Connect a TC002",
+        "description": "Enter the clock's local address and MQTT prefix. Enter credentials if HTTP authentication is enabled on the clock.",
+        "data": { "host": "IP address or hostname", "prefix": "MQTT prefix", "username": "Clock username (optional)", "password": "Clock password (optional)", "mqtt_skip": "Continue without a confirmed MQTT message" }
+      },
+      "reconfigure": {
+        "title": "Change clock connection",
+        "description": "Update the address, MQTT prefix or credentials for this TC002. To keep the current password, keep the username and leave the password field blank.",
+        "data": { "host": "IP address or hostname", "prefix": "MQTT prefix", "username": "Clock username (optional)", "password": "New clock password (optional)", "mqtt_skip": "Continue without a confirmed MQTT message" }
+      }
+    },
+    "error": {
+      "invalid_host": "Enter an IP address or hostname without a URL or port.",
+      "invalid_prefix": "Use letters, digits, dashes, underscores and slashes in the MQTT prefix.",
+      "mqtt_unverified": "The clock did not send a confirmed MQTT device message. Check its prefix and broker connection.",
+      "mqtt_mismatch": "A different clock reported on this MQTT prefix.",
+      "auth": "The clock refused access. Check its HTTP credentials.",
+      "offline": "The clock is unreachable at this address.",
+      "protocol": "The clock did not send a valid AWTRIX NG response.",
+      "rejected": "The clock rejected the request.",
+      "firmware": "Installed: {installed}. Required: {minimum} or newer. [Official update guide]({url})",
+      "capabilities": "The device lacks the required 52 × 16 layout capabilities.",
+      "wrong_device": "The response does not belong to the expected TC002."
+    },
+    "abort": {
+      "already_configured": "This clock is already configured.",
+      "already_in_progress": "Setup is already in progress for this clock.",
+      "single_instance_allowed": "Only one clock can be configured.",
+      "not_tc002": "This MQTT message does not belong to a TC002.",
+      "reconfigure_successful": "The clock connection was updated."
+    }
+  },
+  "services": {
+    "set_indicator": {
+      "name": "Set indicator",
+      "description": "Controls a status light on the right edge of the TC002.",
+      "fields": {
+        "indicator": {"name": "Indicator", "description": "1 for top, 2 for middle, 3 for bottom."},
+        "power": {"name": "Switch on", "description": "Turns the status light on or off."},
+        "color": {"name": "Colour", "description": "Optional #RRGGBB colour code. Defaults to the last colour used."},
+        "effect": {"name": "Effect", "description": "Steady, blink or breathe."},
+        "period": {"name": "Period", "description": "Duration of a complete animation cycle in milliseconds."}
+      }
+    },
+    "show_app": {
+      "name": "Show app",
+      "description": "Switches to an app in the display rotation.",
+      "fields": {
+        "app": {"name": "App", "description": "Unique name or automation ID shown in the Control Center."},
+        "mode": {"name": "Mode", "description": "Resume rotation after the app duration or keep the app pinned."}
+      }
+    },
+    "resume_rotation": {
+      "name": "Resume rotation",
+      "description": "Releases a pinned app and resumes automatic rotation."
+    },
+    "acknowledge_notification": {
+      "name": "Acknowledge notification",
+      "description": "Ends the current activation of a saved notification.",
+      "fields": {
+        "notification": {"name": "Notification", "description": "Unique name or automation ID shown in the Control Center."}
+      }
+    },
+    "send_message": {
+      "name": "Send message to clock",
+      "description": "Shows a short text message on the TC002.",
+      "fields": {
+        "message": {"name": "Message", "description": "Text to display on the clock."},
+        "duration": {"name": "Duration", "description": "Display duration in seconds."},
+        "wake_display": {"name": "Wake display", "description": "Temporarily wakes the display to show the message."}
+      }
+    }
+  },
+  "selector": {
+    "indicator_effect": {"options": {"steady": "Steady", "blink": "Blink", "fade": "Breathe"}},
+    "app_mode": {"options": {"temporary": "Show temporarily", "fixed": "Pin until released"}},
+    "clock_input": {"options": {
+      "left": "Left button", "select": "Middle button", "right": "Right button", "knob": "Press the knob",
+      "left_hold": "Hold left button", "select_hold": "Hold middle button",
+      "right_hold": "Hold right button", "knob_hold": "Hold the knob",
+      "clockwise": "Turn clockwise", "counterclockwise": "Turn counterclockwise"
+    }}
+  },
+  "triggers": {
+    "input": {
+      "name": "TC002 input",
+      "description": "Fires when a button is pressed or the knob is turned.",
+      "fields": {"gesture": {"name": "Input", "description": "Button or direction of rotation on the TC002."}}
+    }
+  }
+}

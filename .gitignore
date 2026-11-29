@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+node_modules/
+dist/
+coverage/
+.coverage
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
+/ROADMAP.md

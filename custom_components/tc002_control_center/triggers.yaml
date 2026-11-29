@@ -1,0 +1,18 @@
+input:
+  fields:
+    gesture:
+      required: true
+      selector:
+        select:
+          translation_key: clock_input
+          options:
+            - left
+            - select
+            - right
+            - knob
+            - left_hold
+            - select_hold
+            - right_hold
+            - knob_hold
+            - clockwise
+            - counterclockwise
