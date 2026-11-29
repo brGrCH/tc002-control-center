@@ -4,6 +4,7 @@
 
 - The setup dialog explains how to check the clock's MQTT connection before adding the integration.
 - The English and German guides now share the same MQTT setup steps and feature overview, with dark-mode screenshots and an animated preview of three built-in templates.
+- Both READMEs document the GitHub-link installation tested with release 0.5.1 on Home Assistant Core 2026.11.2, including setup by MQTT discovery or manual entry.
 
 ## 0.5.1
 

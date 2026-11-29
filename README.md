@@ -6,10 +6,10 @@ Turn Home Assistant readings into pixel apps for your Ulanzi TC002 running AWTRI
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/templates-en.png">
-  <img src="docs/images/templates-en.gif" alt="Three pixel displays show solar power over six hours, temperature and humidity with colour bars, and an animated charging battery.">
+  <img src="docs/images/templates-en.gif" alt="Three 52 × 16 displays show a colour-coded CO₂ history, temperature and humidity with separate bars, and a battery icon filling up as it charges.">
 </picture>
 
-Three built-in layouts with example readings. The solar curve shows the last six hours, the colour bars track the room climate, and the battery icon animates while charging.
+Three built-in templates, rendered by the pixel editor with example sensor readings.
 
 ## Highlights
 
@@ -34,12 +34,31 @@ You need one TC002 running **AWTRIX NG 1.2.3 or later**, **Home Assistant Core 2
 
 ## Installation and updates
 
-1. Back up Home Assistant. If you are updating, export a Control Center backup as well.
-2. Download and extract **Source code (zip)** from the [GitHub release](https://github.com/brGrCH/tc002-control-center/releases/latest). Copy the entire `custom_components/tc002_control_center` folder into `custom_components` in your Home Assistant configuration directory.
-3. Restart Home Assistant. Under **Settings → Devices & services**, confirm the discovered TC002 or choose **Add integration → TC002 Control Center**. For manual setup, enter the clock's local address and device topic prefix. The optional username and password here are for the clock's HTTP login.
-4. Open **TC002 Control Center** in the sidebar. If the live image is missing, **Device → Diagnostics** shows the broker, clock MQTT and HTTP connections separately.
+Back up Home Assistant first. If you are updating, export a Control Center backup as well.
 
-For an update, replace the integration files in the same folder and keep the existing configuration entry. You can change the connection later with **Reconfigure**.
+### Install from the GitHub link
+
+This path was tested with **TC002 Control Center 0.5.1** and **Home Assistant Core 2026.11.2**. You add the repository to your own Home Assistant Marketplace.
+
+1. Open **Settings → Marketplace** and select **Add from link** in the upper-right corner. On first use, review and accept the community-content notice. If prompted to connect GitHub, follow the device-code instructions.
+2. Paste the repository URL below and select **Add**. Home Assistant detects the repository type. If it asks for a type, choose **Integration**.
+
+   ```text
+   https://github.com/brGrCH/tc002-control-center
+   ```
+
+3. Open **TC002 Control Center** in the Marketplace, select **Install**, review the release version and confirm. Restart Home Assistant, then set up the clock as described below.
+
+For future releases, open **Settings → Updates** and restart Home Assistant after installing the update. [Home Assistant Marketplace guide](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
+
+### Install manually from a ZIP
+
+Download and extract **Source code (zip)** from the [GitHub release](https://github.com/brGrCH/tc002-control-center/releases/latest). Copy the entire `custom_components/tc002_control_center` folder into `custom_components` in your Home Assistant configuration directory and restart Home Assistant. For a manual update, replace the same folder and keep the existing configuration entry.
+
+### Set up the clock
+
+1. Open **Settings → Devices & services**. If the TC002 appears under **Discovered**, confirm it there. Otherwise choose **Add integration → TC002 Control Center** and enter the clock's local address and MQTT topic prefix. The optional credentials are for the clock's HTTP login.
+2. Open **TC002 Control Center** in the sidebar. If the live image is missing, **Device → Diagnostics** shows the broker, clock MQTT and HTTP connections separately. You can change the connection later with **Reconfigure**.
 
 ## Your first app
 
