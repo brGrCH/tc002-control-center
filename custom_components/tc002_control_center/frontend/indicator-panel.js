@@ -1,4 +1,5 @@
 import { tr } from "./i18n.js";
+import { entityField } from "./entity-fields.js";
 import { iconButton, uiIcon } from "./ui.js";
 import { visibilityOperators } from "./dashboard.js";
 
@@ -27,7 +28,6 @@ export function indicatorsPage() {
       </div>
     </header>
     <p id="indicator-unavailable" class="surface muted" hidden>${tr("Die Indikatorzustände sind gerade nicht verfügbar.")}</p>
-    <datalist id="indicator-entities"></datalist>
     <div class="indicator-cards" id="indicator-cards">
       ${[tr("Oben"), tr("Mitte"), tr("Unten")].map((position, index) => `
         <section class="surface control-deck" data-indicator-id="${index + 1}">
@@ -88,8 +88,7 @@ export function indicatorRuleFields(rule, index, count, number, escape) {
   return `<fieldset class="indicator-rule" data-indicator-rule="${index}">
     <legend>${tr("Regel {0}", index + 1)}</legend>
     <div class="section-buttons indicator-order">${controls}</div>
-    <label>${tr("Entität")}<input list="indicator-entities" data-indicator-rule-field="entity"
-      value="${escape(config.entity)}" maxlength="255" autocomplete="off" spellcheck="false"></label>
+    ${entityField(tr("Entität"), config.entity, 'data-indicator-rule-field="entity"', escape)}
     <div class="pair">
       <label>${tr("Vergleich")}<select data-indicator-rule-field="operator">${indicatorOptions(Object.entries(visibilityOperators), config.operator)}</select></label>
       <label>${tr("Vergleichswert")}<input maxlength="120" data-indicator-rule-field="threshold" value="${escape(config.threshold)}"></label>

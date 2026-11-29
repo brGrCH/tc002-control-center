@@ -19,6 +19,7 @@ import { IconDesigner } from "./icon-designer.js";
 import { homeIconCategories } from "./home-icon-art.js";
 import { layoutBudget } from "./editor-budget.js";
 import { matchesWords, sourceMatches, sourcePicker, workspaceMatches, workspaceSearch } from "./workspace-search.js";
+import { entityName, entityValue, updateEntityFields } from "./entity-fields.js";
 import { colorPaletteDialog, editorColorField, iconButton, syncTextUnitFields, textUnitFields, uiIcon } from "./ui.js";
 
 const command = "tc002_control_center/command";
@@ -196,6 +197,7 @@ class TC002ControlCenterPanel extends HTMLElement {
         <div id="notice" class="notice" role="status" aria-live="polite"></div>
         <main id="content"></main>
         <dialog class="panel-dialog" id="panel-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description"></dialog>
+        <dialog class="panel-dialog" id="entity-dialog" aria-labelledby="entity-dialog-title" aria-describedby="entity-dialog-description"></dialog>
       </div>`;
     this.root.addEventListener("click", (event) => this.onClick(event));
     this.root.getElementById("panel-dialog").addEventListener("cancel", (event) => {
@@ -255,6 +257,7 @@ class TC002ControlCenterPanel extends HTMLElement {
   }
 
   set hass(value) {
+    const previousStates = this._hass?.states;
     this._hass = value;
     const language = uiLanguage(value);
     setUiLanguage(language);
@@ -262,6 +265,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       this.lang = language;
       this.root.getElementById("panel-chrome").innerHTML = panelChrome();
       if (this.isConnected) {
+        this.root.getElementById("entity-dialog").close();
         this.root.getElementById("panel-dialog").close();
         this.renderPage();
         this.refresh();
@@ -269,6 +273,10 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
     const dark = value?.themes?.darkMode;
     this.style.colorScheme = typeof dark === "boolean" ? (dark ? "dark" : "light") : "";
+    if (value?.states !== previousStates) {
+      this.renderSelectedReading();
+      updateEntityFields(this.root, value?.states || {});
+    }
   }
 
   connectedCallback() {
@@ -293,7 +301,7 @@ class TC002ControlCenterPanel extends HTMLElement {
   }
 
   openWorkspaceSearch() {
-    if (this.busy || this.root.getElementById("panel-dialog").open) return;
+    if (this.busy || this.root.querySelector("dialog[open]")) return;
     this.showLayoutDialog(workspaceSearch);
     this.renderWorkspaceSearch();
     this.root.getElementById("workspace-query").focus();
@@ -308,7 +316,7 @@ class TC002ControlCenterPanel extends HTMLElement {
   onWorkspaceKey(event) {
     if (event.isComposing) return false;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k" &&
-        !this.root.getElementById("panel-dialog").open && !this.busy) {
+        !this.root.querySelector("dialog[open]") && !this.busy) {
       event.preventDefault();
       event.stopPropagation();
       this.openWorkspaceSearch();
@@ -334,10 +342,24 @@ class TC002ControlCenterPanel extends HTMLElement {
   }
 
   renderSourcePicker() {
-    const field = this.root.getElementById("editor-source-query");
-    if (!field) return;
-    this.root.getElementById("editor-source-results").innerHTML = sourceMatches(this._hass?.states || {}, field.value,
-      this.selectedRegion?.entity || "", escape);
+    const query = this.root.getElementById("editor-source-query");
+    const filter = this.root.getElementById("entity-picker-filter");
+    const { markup, feedback } = sourceMatches(this._hass?.states || {}, query.value, filter.value,
+      this.entityPicker.field.value.trim(), escape);
+    this.root.getElementById("editor-source-results").innerHTML = markup;
+    const status = this.root.getElementById("entity-picker-feedback");
+    if (status.textContent !== feedback) status.textContent = feedback;
+  }
+
+  openEntityPicker(button, field, filter, clearLabel) {
+    if (!field || field.disabled) return;
+    const dialog = this.root.getElementById("entity-dialog");
+    this.entityPicker = { button, field };
+    dialog.innerHTML = sourcePicker(filter, clearLabel);
+    this.renderSourcePicker();
+    button.focus({ preventScroll: true });
+    dialog.showModal();
+    this.root.getElementById("editor-source-query").focus();
   }
 
   async refresh() {
@@ -384,6 +406,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       this.renderSelectedReading();
     }
     this.renderVisibilityReadings();
+    updateEntityFields(this.root, this._hass?.states || {});
   }
 
   async frame() {
@@ -465,6 +488,10 @@ class TC002ControlCenterPanel extends HTMLElement {
         </div></div><div class="app-finder"><label class="search-box">${uiIcon("magnify", "⌕")}<span class="sr-only">${tr("Apps und Entwürfe suchen")}</span>
           <input id="app-query" type="search" placeholder="${tr("Apps und Entwürfe suchen")}" value="${escape(this.appQuery)}"></label>
           <span id="app-search-feedback" class="muted" role="status" hidden></span></div>
+        ${this.draft && this.dirty && !this.warningLayout ? `<div class="surface resume-editor">
+          <div><strong>${escape(this.draft.name || tr("Unbenannte App"))}</strong><small class="muted">${tr("Ungespeicherte Änderungen")}</small></div>
+          <button class="with-icon" data-action="editor-resume">${uiIcon("pencil-outline", "✎")} ${tr("Entwurf fortsetzen")}</button>
+        </div>` : ""}
         <p id="app-search-empty" class="muted empty-state" hidden>${tr("Keine passenden Apps oder Entwürfe.")}</p>
         <div id="program-undo" class="program-undo" hidden><button class="with-icon" data-action="order-undo">${uiIcon("undo", "↶")} ${tr("Rückgängig")}</button></div>
         <div id="rotation-results">
@@ -500,10 +527,14 @@ class TC002ControlCenterPanel extends HTMLElement {
       content.innerHTML = `<div class="editor">
         <div class="section-buttons editor-nav"><button class="with-icon" data-action="${this.warningLayout ? "warning-layout-back" : "overview"}">
           ${uiIcon("arrow-left", "←")} ${this.warningLayout ? tr("Zur Benachrichtigung") : tr("Übersicht &amp; Apps")}</button>
-          <button class="with-icon" data-action="layout-library">${uiIcon("folder-open-outline", "▱")} ${tr("Vorlagen")}</button></div>
+          <button class="with-icon" data-action="layout-library">${uiIcon("folder-open-outline", "▱")} ${tr("Vorlagen")}</button>
+          ${this.draft ? `<div class="compact-editor-jumps" role="group" aria-label="${tr("Zum Editorbereich springen")}">
+            <button class="with-icon" data-action="editor-jump-preview">${uiIcon("eye-outline", "◉")} ${tr("Vorschau")}</button>
+            <button class="with-icon" data-action="editor-jump-properties">${uiIcon("tune-variant", "≡")} ${tr("Eigenschaften")}</button>
+          </div>` : ""}</div>
         <section class="surface studio-tools" id="workspace"></section>
         <div class="studio-center">
-          <section class="surface preview-area" id="preview-area" hidden></section>
+          <section class="surface preview-area" id="preview-area" aria-labelledby="editor-app-title" hidden></section>
           <section class="surface studio-app-settings" id="editor-settings-area" hidden></section>
         </div>
         <aside class="surface inspector" id="inspector"></aside>
@@ -543,7 +574,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     this.root.getElementById("backup-file").disabled = locked || Boolean(status.pending);
     for (const button of this.root.querySelectorAll('[data-action^="backup-"]')) {
       const action = button.dataset.action;
-      button.disabled = locked || (["backup-download", "backup-restore"].includes(action) && Boolean(status.pending)) ||
+      button.disabled = locked || (action === "backup-restore" && Boolean(status.pending)) ||
         (action === "backup-restore" && staged?.inspection.references.some((item) => item.required && !this.restoreChoices[item.key]));
     }
     for (const field of pane.querySelectorAll("[data-backup-reference]")) field.disabled = locked;
@@ -601,9 +632,11 @@ class TC002ControlCenterPanel extends HTMLElement {
       return;
     }
     const restoring = action === "backup-restore" || action === "backup-rollback";
+    const configurationOnly = action === "backup-restore" && this.restoreFile?.inspection.scope === "configuration";
     if (restoring && !await this.confirmChange(
       action === "backup-rollback" ? tr("Vorherigen Stand wiederherstellen?") : tr("Sicherung wiederherstellen?"),
-      tr("Die gespeicherte Konfiguration und die verwalteten Uhr-Einstellungen werden ersetzt. Ungespeicherte Änderungen gehen verloren."),
+      configurationOnly ? tr("Die Home-Assistant-Konfiguration wird ersetzt und veröffentlichte Apps werden auf die Uhr übertragen. Danach greifen die wiederhergestellten Regeln. Ungespeicherte Änderungen gehen verloren.") :
+        tr("Die gespeicherte Konfiguration wird ersetzt. Gesicherte Uhr-Einstellungen werden auf die Uhr übertragen. Ungespeicherte Änderungen gehen verloren."),
       tr("Wiederherstellen"),
     )) return;
     this.stateEpoch++;
@@ -612,10 +645,13 @@ class TC002ControlCenterPanel extends HTMLElement {
     try {
       if (action === "backup-download") {
         const include_entities = this.root.querySelector('[name="backup-privacy"]:checked').value === "original";
-        const data = await this.call("backup_export", { include_entities });
+        const backup_include_native = this.root.getElementById("backup-include-native").checked;
+        const data = await this.call("backup_export", { include_entities, backup_include_native });
         const created = new Date(data.created).toISOString().slice(0, 10);
         this.downloadJson(data, tr("TC002-Sicherung-{0}.json", created));
-        this.notice(tr("Sicherung wurde zum Download bereitgestellt."));
+        this.notice(backup_include_native && data.config.native === null
+          ? tr("Home-Assistant-Konfiguration gesichert. Aktuelle Uhr-Einstellungen waren nicht verfügbar.")
+          : tr("Sicherung wurde zum Download bereitgestellt."));
       } else {
         const args = action === "backup-restore"
           ? { ...this.restoreFile.source, restore_choices: this.restoreChoices } : {};
@@ -902,9 +938,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     editor.hidden = !this.warningDraft;
     this.root.getElementById("warning-empty").hidden = Boolean(this.warningDraft);
     if (reset && this.warningDraft) {
-      this.root.getElementById("warning-form").innerHTML = warningFields(
-        this.warningDraft, this._hass?.states || {}, escape,
-      );
+      this.root.getElementById("warning-form").innerHTML = warningFields(this.warningDraft, escape);
     }
     if (this.warningDraft) {
       this.root.getElementById("notification-title").textContent = this.warningDraft.name || tr("Neue Benachrichtigung");
@@ -923,7 +957,6 @@ class TC002ControlCenterPanel extends HTMLElement {
       remove.dataset.key = selected;
       remove.hidden = !existing;
       this.renderSounds();
-      this.renderNotificationReading();
     }
     const isSpeech = this.warningDraft?.sound === speechSound;
     const speechBytes = isSpeech ? new TextEncoder().encode(this.warningDraft.speech?.trim() || "").length : 0;
@@ -939,6 +972,7 @@ class TC002ControlCenterPanel extends HTMLElement {
         (action === "warning-save" && (!this.warningDirty || invalidSpeech ||
           (this.warningDraft?.display_timing.mode === "off" && !this.warningDraft.sound)));
     }
+    updateEntityFields(editor, this._hass?.states || {});
     if (this.root.getElementById("warning-preview")) this.scheduleChartPreview();
     this.paint();
   }
@@ -947,17 +981,6 @@ class TC002ControlCenterPanel extends HTMLElement {
     if (!warning.enabled) return tr("Deaktiviert");
     if (status?.ended) return tr("Wartet auf erneute Auslösung");
     return status ? tr("Ausgelöst") : tr("Bereit");
-  }
-
-  renderNotificationReading() {
-    const label = this.root.getElementById("notification-reading");
-    if (!label || !this.warningDraft?.entity) {
-      if (label) label.textContent = "";
-      return;
-    }
-    const state = this._hass?.states?.[this.warningDraft.entity];
-    const unit = state?.attributes?.unit_of_measurement;
-    label.textContent = state ? tr("Aktueller Wert: {0}{1}", state.state, unit ? ` ${unit}` : "") : tr("Entität derzeit nicht verfügbar");
   }
 
   renderSounds() {
@@ -1125,12 +1148,6 @@ class TC002ControlCenterPanel extends HTMLElement {
     const ready = available && this.clockReady();
     cards.hidden = !this.hasStatus;
     this.root.getElementById("indicator-unavailable").hidden = ready;
-    const entities = this.root.getElementById("indicator-entities");
-    const states = Object.entries(this._hass?.states || {});
-    if (entities.options.length !== states.length) {
-      entities.innerHTML = states.sort(([a], [b]) => a.localeCompare(b)).map(([id, state]) =>
-        `<option value="${escape(id)}">${escape(state.attributes?.friendly_name || id)}</option>`).join("");
-    }
     for (const card of cards.children) {
       const id = Number(card.dataset.indicatorId);
       const current = rows[id - 1] || { on: false, color: "#000000", blinkMs: 0, fadeMs: 0 };
@@ -1193,6 +1210,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       discard.disabled = this.busy;
       for (const field of fields.querySelectorAll("input,select")) field.disabled = !ready || this.busy;
     }
+    updateEntityFields(cards, this._hass?.states || {});
   }
 
   indicatorRuleDraft(id) {
@@ -1360,17 +1378,14 @@ class TC002ControlCenterPanel extends HTMLElement {
     const rules = this.root.getElementById("plan-rules");
     const power = this.root.getElementById("power-control-form");
     if (force || form.dataset.revision !== revision) {
-      const options = Object.values(this._hass?.states || {}).filter((entity) =>
-        entity.attributes.device_class === "illuminance" || entity.attributes.unit_of_measurement === "lx")
-        .map((entity) => `<option value="${escape(entity.entity_id)}">${escape(entity.attributes.friendly_name)}</option>`).join("");
-      form.innerHTML = sensorForm(plan.sensor, options, escape);
+      form.innerHTML = sensorForm(plan.sensor, escape);
       form.dataset.revision = revision;
     }
     form.querySelector("#lux-range").hidden = !plan.sensor.entity;
     const powerSignature = JSON.stringify([revision, control.mode]);
     if (force || power.dataset.signature !== powerSignature) {
       power.dataset.signature = powerSignature;
-      power.innerHTML = powerForm(control, this._hass?.states || {}, escape);
+      power.innerHTML = powerForm(control, escape);
     }
     if (force || rules.dataset.revision !== revision) {
       const open = new Set(Array.from(rules.querySelectorAll("details[open]"), (rule) => rule.dataset.ruleId));
@@ -1403,6 +1418,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     for (const input of this.root.querySelectorAll('[data-power-control], [data-sensor], [data-plan-field], [data-weekday], [data-action="plan-remove"], [data-action="plan-add"]')) {
       input.disabled = this.busy || !this.hasStatus;
     }
+    updateEntityFields(this.root, this._hass?.states || {});
   }
 
   editPlan() {
@@ -1662,7 +1678,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       app.origin === "pushed" ? "layout-native-open" : "";
     return `<li class="app-tile ${app.scheduledHidden ? "scheduled-hidden" : ""} ${app.ruleHidden ? "rule-hidden" : ""}"
       data-tile-id="${escape(slotKey(app))}" data-app-search-label="${escape(`${name} ${app.name}`)}" ${inOrder ? `data-slot-index="${index}"` : ""}>
-      ${appThumbnail(app.name, name, escape)}
+        ${appThumbnail(app.name, name, escape, app.origin)}
       <div class="app-tile-info"><div class="app-tile-title"><strong>${escape(name)}</strong>
         <span class="app-live-badge" data-current-app="${key}" hidden>${tr("Auf der Uhr")}</span></div><small>
         ${app.origin === "builtin" ? tr("Eingebaut") : app.origin === "script" ? tr("Skript") : tr("Eigene App")}
@@ -1694,10 +1710,10 @@ class TC002ControlCenterPanel extends HTMLElement {
         <div class="app-visibility-actions">
         <button class="with-icon" data-action="${enabled ? "rotation-disable" : "rotation-enable"}" data-key="${key}"
           title="${enabled ? tr("App manuell ausblenden") : tr("App manuell einblenden")}" ${disabled ? "disabled" : ""}>
-          ${uiIcon(enabled ? "eye-off-outline" : "eye-outline", enabled ? "⊘" : "◉")} ${enabled ? tr("Ausblenden") : tr("Einblenden")}</button>
+          ${uiIcon(enabled ? "eye-off-outline" : "eye-outline", enabled ? "⊘" : "◉")} ${enabled ? tr("Jetzt ausblenden") : tr("Manuell einblenden")}</button>
         <button class="with-icon app-visibility-button" data-action="app-times-open" data-key="${key}"
           title="${tr("Regel und Zeitfenster bearbeiten")}" ${visibilityConfigured ? 'data-configured="true"' : ""}>
-          ${uiIcon("filter-variant", "◇")} ${tr("Sichtbarkeit")}</button>
+          ${uiIcon("filter-variant", "◇")} ${tr("Regeln & Zeiten")}</button>
         <details class="rotation-more"><summary aria-label="${tr("Weitere Aktionen für {0}", escape(name))}" title="${tr("Weitere Aktionen")}">${uiIcon("dots-vertical", "⋮")}</summary>
           <div class="rotation-menu">${app.inLoop ? `<button data-action="rotation-fix" data-key="${key}" ${disabled ? 'disabled' : ''}>${tr("Fixieren")}</button>` : ""}
           ${this.data.apps[app.name] ? `<button data-action="app-duplicate" data-key="${key}">${tr("Duplizieren")}</button>` : ""}
@@ -1817,7 +1833,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     const notification = Boolean(this.warningLayout);
     const zoomOptions = [100, 125, 150, 200].map((value) =>
       `<option value="${value}" ${value === this.zoom ? "selected" : ""}>${value === 100 ? tr("Einpassen") : `${value} %`}</option>`).join("");
-    previewArea.innerHTML = `<div class="section-heading editor-card-heading"><div><h2 id="editor-app-title">${escape(draft.name)}</h2><small id="editor-app-status"></small></div>
+    previewArea.innerHTML = `<div class="section-heading editor-card-heading"><div><h2 id="editor-app-title" tabindex="-1">${escape(draft.name)}</h2><small id="editor-app-status"></small></div>
       <details class="rotation-more editor-options"><summary aria-label="${tr("Weitere Layout-Aktionen")}" title="${tr("Weitere Layout-Aktionen")}">${uiIcon("dots-vertical", "⋮")}</summary>
         <div class="rotation-menu">
           <button class="with-icon" data-action="layout-template-save">${uiIcon("bookmark-plus-outline", "+")} ${tr("Als Vorlage speichern")}</button>
@@ -1844,8 +1860,10 @@ class TC002ControlCenterPanel extends HTMLElement {
         <div id="editor-grid-overlay" class="grid-overlay" aria-hidden="true"></div><div id="boxes" class="boxes"></div></div></div></div>
       <div class="editor-selection-bar" id="editor-selection-bar" hidden><div class="editor-selection-name">
         <span class="selection-icon" data-selection-icon aria-hidden="true"></span><div><strong data-selection-name></strong><small data-selection-meta></small></div></div>
+        <div class="section-buttons"><button class="with-icon compact-editor-jumps" data-action="editor-jump-properties">
+          ${uiIcon("tune-variant", "≡")} ${tr("Eigenschaften")}</button>
         <button class="with-icon editor-copy-button" data-action="editor-copy-layer" aria-keyshortcuts="Control+D Meta+D" title="${tr("Element duplizieren (Ctrl+D)")}">
-          ${uiIcon("content-copy", "⧉")} ${tr("Duplizieren")}</button></div>
+          ${uiIcon("content-copy", "⧉")} ${tr("Duplizieren")}</button></div></div>
       <div class="editor-canvas-meta"><small id="editor-keyboard-help" class="muted">${tr("Pfeiltasten zum Verschieben · Entf zum Löschen")}</small>
         <details class="editor-limit-details"><summary>${tr("Uhr-Limits")}</summary><div class="editor-budget" aria-label="${tr("Layoutgrenzen der Uhr")}">
           <span>52 × 16 px</span><span data-budget-areas></span><span data-budget-icons></span><span data-budget-scroll></span></div></details></div>
@@ -1940,13 +1958,12 @@ class TC002ControlCenterPanel extends HTMLElement {
     const target = this.root.querySelector("[data-element-reading]");
     if (!target) return;
     const region = this.selectedRegion;
-    const key = region?.entity;
+    const key = region?.entity?.trim();
     const state = this._hass?.states?.[key];
-    const unit = state?.attributes?.unit_of_measurement;
     const picker = this.root.querySelector("[data-source-name]");
-    if (picker) picker.textContent = key ? state?.attributes?.friendly_name || key : tr("Messwert wählen");
-    const reading = state && !["unknown", "unavailable", ""].includes(state.state)
-      ? `${state.state}${unit ? " " + unit : ""}` : tr("Momentan nicht verfügbar");
+    const name = key ? entityName(key, state) : tr("Messwert wählen");
+    if (picker.textContent !== name) picker.textContent = name;
+    const reading = key ? tr("Aktuell {0}", entityValue(state)) : "";
     if (target.textContent !== reading) target.textContent = reading;
     target.hidden = !key;
   }
@@ -2216,18 +2233,18 @@ class TC002ControlCenterPanel extends HTMLElement {
     ]);
     const decimalOptions = [null, 0, 1, 2, 3, 4, 5, 6].map((value) =>
       `<option value="${value ?? ""}" ${(region.decimals ?? null) === value ? "selected" : ""}>${value ?? tr("Automatisch")}</option>`).join("");
-    const entityOptions = Object.values(this._hass?.states || {}).sort((a, b) => a.entity_id.localeCompare(b.entity_id))
-      .map((entity) => `<option value="${escape(entity.entity_id)}">${escape(entity.attributes.friendly_name)}</option>`).join("");
     aside.innerHTML = `<div class="surface-header inspector-heading"><span class="inspector-symbol">${uiIcon(...layerIcons[region.type])}</span>
-      <h2>${elementNames[region.type]}</h2></div><div class="form studio-inspector-form">
-      <div class="editor-source-control"><button class="editor-source-tile" type="button" data-action="editor-source-open" aria-describedby="editor-element-reading">
+      <h2 id="editor-inspector-title" tabindex="-1">${elementNames[region.type]}</h2>
+      <button class="with-icon compact-editor-jumps" data-action="editor-jump-preview">
+        ${uiIcon("eye-outline", "◉")} ${tr("Vorschau")}</button></div><div class="form studio-inspector-form">
+      <div class="editor-source-control"><button class="editor-source-tile" type="button" data-action="editor-source-open"
+        aria-haspopup="dialog" aria-describedby="editor-element-reading">
         ${uiIcon("pulse", "∿")}<span><small>${["icon", "line"].includes(region.type) ? tr("Messwert für Regeln") : tr("Datenquelle")}</small>
           <strong data-source-name></strong></span>${uiIcon("chevron-right", "›")}</button>
-        <small id="editor-element-reading" class="editor-source-value" data-element-reading hidden></small>
+        <small id="editor-element-reading" class="editor-source-value" data-element-reading role="status" hidden></small>
         <details class="editor-source-id" data-editor-source-id ${sourceOpen ? "open" : ""}><summary>${tr("Entitäts-ID eingeben")}</summary>
-          <label class="sr-only" for="editor-entity-id">${tr("Home-Assistant-Entitäts-ID")}</label><input id="editor-entity-id" data-field="entity" list="entities"
-            spellcheck="false" autocomplete="off" placeholder="sensor.…" value="${escape(region.entity)}"></details>
-        <datalist id="entities">${entityOptions}</datalist></div>
+          <label class="sr-only" for="editor-entity-id">${tr("Home-Assistant-Entitäts-ID")}</label><input id="editor-entity-id" data-field="entity"
+            maxlength="255" spellcheck="false" autocomplete="off" placeholder="sensor.…" value="${escape(region.entity)}"></details></div>
       ${region.type === "icon" ? `<div class="pair"><strong>${escape(region.bitmap.name)}</strong>
         <button data-action="icon-open" data-key="${escape(region.id)}">${tr("Icon wechseln")}</button></div>
         <label>${tr("Icon-Grösse")}<select data-field="icon_size">${[0, ...iconSizes].map((size) =>
@@ -2279,6 +2296,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     const fontPreview = aside.querySelector("[data-current-font]");
     if (fontPreview) paintFontExample(fontPreview, region.font);
     this.renderSelectedReading();
+    updateEntityFields(aside, this._hass?.states || {});
     this.renderBoxes();
     this.scheduleChartPreview();
   }
@@ -2504,6 +2522,7 @@ class TC002ControlCenterPanel extends HTMLElement {
   onInput(event) {
     const input = event.target;
     if (this.busy) return;
+    if (input.hasAttribute("data-entity-input")) updateEntityFields(this.root, this._hass?.states || {});
     if (input.dataset.indicatorField) {
       this.editIndicator(input);
       return;
@@ -2516,7 +2535,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       this.renderWorkspaceSearch();
       return;
     }
-    if (input.id === "editor-source-query") {
+    if (input.id === "editor-source-query" || input.id === "entity-picker-filter") {
       this.renderSourcePicker();
       return;
     }
@@ -2860,6 +2879,8 @@ class TC002ControlCenterPanel extends HTMLElement {
         (action === "save" && !this.dirty) ||
         (["test", "publish", "warning-layout-apply"].includes(action) && !this.draft.regions.length);
     }
+    const propertiesJump = this.root.querySelector('.editor-nav [data-action="editor-jump-properties"]');
+    if (propertiesJump) propertiesJump.disabled = this.busy || !this.selectedRegion;
   }
 
   updateEditorCanvas() {
@@ -2918,6 +2939,17 @@ class TC002ControlCenterPanel extends HTMLElement {
       this.changeLayer("layer-duplicate", this.selected);
       return;
     }
+    if (action === "editor-jump-preview" || action === "editor-jump-properties") {
+      const preview = action === "editor-jump-preview";
+      if (preview) {
+        this.canvasView = "preview";
+        this.updateCanvasView();
+      }
+      const heading = this.root.getElementById(preview ? "editor-app-title" : "editor-inspector-title");
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "start" });
+      return;
+    }
     if (action === "editor-conflict-copy") {
       this.openEditor(null, { ...this.draft, name: this.draft.name.slice(0, 72) + tr(" (Kopie)") }, 0);
       return;
@@ -2952,19 +2984,23 @@ class TC002ControlCenterPanel extends HTMLElement {
       return;
     }
     if (action === "editor-source-open") {
-      if (!this.selectedRegion) return;
-      this.showLayoutDialog(sourcePicker);
-      this.renderSourcePicker();
-      this.root.getElementById("editor-source-query").focus();
+      this.openEntityPicker(button, this.root.getElementById("editor-entity-id"),
+        this.selectedRegion?.type === "chart" ? "numeric" : "all", tr("Ohne Messwert verwenden"));
+      return;
+    }
+    if (action === "entity-picker-open") {
+      const group = button.closest("[data-entity-field]");
+      this.openEntityPicker(button, group.querySelector("[data-entity-input]"), group.dataset.entityFilter, tr("Auswahl leeren"));
       return;
     }
     if (action === "editor-source-choose") {
-      const field = this.root.getElementById("editor-entity-id");
-      if (!field || field.disabled) return;
-      this.root.getElementById("panel-dialog").close();
-      field.value = key;
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-      this.root.querySelector('[data-action="editor-source-open"]')?.focus({ preventScroll: true });
+      const { button: trigger, field } = this.entityPicker;
+      this.root.getElementById("entity-dialog").close();
+      if (field.isConnected && !field.disabled && field.value !== key) {
+        field.value = key;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      trigger.focus({ preventScroll: true });
       return;
     }
     if (action.startsWith("app-times-")) {
@@ -3106,12 +3142,16 @@ class TC002ControlCenterPanel extends HTMLElement {
       } else await this.performRotation(action, key);
       return;
     }
-    if (["new", "open"].includes(action)) {
-      if (action === "open" && key === this.key) {
+    if (["new", "open", "editor-resume"].includes(action)) {
+      if (action === "editor-resume" || (action === "open" && key === this.key && !this.warningLayout)) {
         this.page = "editor";
         this.renderPage();
         this.root.getElementById("grid")?.focus({ preventScroll: true });
         return;
+      }
+      if (this.warningLayout) {
+        await this.closeWarningLayout(false);
+        if (this.warningLayout) return;
       }
       if (this.dirty && !await this.discardChanges(tr("der App"))) return;
       const selected = action === "open" ? key : null;
@@ -3403,7 +3443,7 @@ class TC002ControlCenterPanel extends HTMLElement {
         <span id="app-visibility-status">${escape(reasons.map(({label}) => label).join(" · ") ||
           (current?.inLoop ? tr("Teil der Rotation") : tr("Gerade ausserhalb der Rotation")))}</span></p>
       <section class="app-visibility-section" aria-labelledby="app-condition-title"><h3 id="app-condition-title">${tr("Regel nach Entitätszustand")}</h3>
-        <div class="form">${visibilityRuleFields(visibility, this._hass?.states || {}, escape)}</div></section>
+        <div class="form">${visibilityRuleFields(visibility, escape)}</div></section>
       <section class="app-visibility-section" aria-labelledby="app-window-title">
         <div class="section-heading"><h3 id="app-window-title">${tr("Zeitfenster")}</h3>
           <button class="with-icon" data-action="app-times-add">${uiIcon("plus", "+")} ${tr("Zeitfenster")}</button></div>
@@ -3412,7 +3452,7 @@ class TC002ControlCenterPanel extends HTMLElement {
           : tr("Ohne Zeitfenster gilt die Regel jederzeit.")}</p>
         ${rules.length ? `<div class="plan-rules">${appTimeFields(rules, escape)}</div>` : ""}
       </section>
-      <p class="muted">${tr("Die App muss manuell eingeblendet sein. Falls du Zeiten und eine Regel festlegst, müssen beide die App freigeben.")}</p></div>
+      <p class="muted">${tr("«Jetzt ausblenden» entfernt die App sofort aus der Rotation. Solange sie manuell eingeblendet ist, müssen Zeitfenster und Entitätsregeln sie freigeben.")}</p></div>
       <footer class="visibility-footer"><p id="app-times-status" class="input-error" role="status"></p>
         <div class="editor-actions"><button data-action="app-times-reload" hidden>${tr("Aktuellen Stand laden")}</button>
           <button class="primary" data-action="app-times-save">${tr("Sichtbarkeit speichern")}</button></div></footer>
@@ -3424,22 +3464,13 @@ class TC002ControlCenterPanel extends HTMLElement {
   renderVisibilityReadings() {
     const dialog = this.root.getElementById("panel-dialog");
     if (!dialog.open || !this.appTimes || !dialog.querySelector("#app-times")) return;
-    const { key, visibility } = this.appTimes;
+    const { key } = this.appTimes;
     const current = this.data.inventory.find((app) => app.name === key);
     const status = appVisibilityStatuses(current).map(({ label }) => label).join(" · ") ||
       (current?.inLoop ? tr("Teil der Rotation") : tr("Gerade ausserhalb der Rotation"));
     const overview = dialog.querySelector("#app-visibility-status");
     if (overview.textContent !== status) overview.textContent = status;
-    for (const row of dialog.querySelectorAll("[data-visibility-condition]")) {
-      const reading = this._hass?.states?.[visibility.conditions[Number(row.dataset.visibilityCondition)]?.entity.trim()];
-      const field = row.querySelector("[data-visibility-current]");
-      const entity = row.querySelector('[data-app-visibility-field="entity"]').value.trim();
-      const known = reading && !["unknown", "unavailable", ""].includes(reading.state);
-      const unit = reading?.attributes?.unit_of_measurement;
-      const value = known ? tr("Aktuell: {0}{1}", reading.state, unit ? " " + unit : "") : tr("Entitätszustand gerade nicht verfügbar");
-      if (field.textContent !== value) field.textContent = value;
-      field.hidden = !entity;
-    }
+    updateEntityFields(dialog, this._hass?.states || {});
   }
 
   editAppVisibility(input) {

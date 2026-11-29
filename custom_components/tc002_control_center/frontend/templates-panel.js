@@ -144,9 +144,9 @@ export function layoutExportOptions(name, escape) {
   return `<div class="layout-dialog-body"><div class="section-heading"><h2 id="dialog-title">${tr("Layout exportieren")}</h2>${closeButton}</div>
     <p id="dialog-description" class="muted">${escape(name)} ${tr("· JSON-Datei für TC002 Control Center")}</p>
     <fieldset class="layout-privacy"><legend>${tr("Entitäten in der Datei")}</legend>
-      <label><input type="radio" name="layout-privacy" value="portable" checked> ${tr("Anonym ohne Entitäts-IDs")}</label>
+      <label><input type="radio" name="layout-privacy" value="portable" checked> ${tr("Ohne Entitäts-IDs")}</label>
       <label><input type="radio" name="layout-privacy" value="original"> ${tr("Mit ursprünglichen Entitäts-IDs")}</label></fieldset>
-    <p class="muted">${tr("Name, Texte und Layout bleiben in beiden Varianten erhalten. Ohne IDs lassen sich die Entitäten beim Import neu zuordnen.")}</p>
+    <p class="muted">${tr("Namen und Texte bleiben erhalten.")} ${tr("Ohne Entitäts-IDs kannst du die Entitäten beim Import neu zuordnen.")}</p>
     <p id="layout-error" class="input-error" role="status"></p>
     <div class="editor-actions"><button class="primary" data-action="layout-download">${tr("JSON herunterladen")}</button></div>${closeForm}</div>`;
 }

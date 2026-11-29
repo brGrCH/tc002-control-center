@@ -1,5 +1,6 @@
 """Home Assistant entry point for TC002 Control Center."""
 
+import logging
 from pathlib import Path
 
 import voluptuous as vol
@@ -12,7 +13,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.loader import async_get_loaded_integration
 
 from .client import AwtrixClient, AwtrixError
-from .const import DOMAIN, NAME, PANEL_PATH
+from .const import DOMAIN, NAME, NAVIGATION_OWNED, PANEL_PATH
 from .localization import localize, localize_panel_result
 from .model import InvalidLayout
 from .native_import import prepare_native
@@ -23,11 +24,17 @@ from .services import async_setup_services, get_runtime
 from .templates import BUILTIN_TEMPLATES
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+_LOGGER = logging.getLogger(__name__)
 
 
 def _asset_path(hass) -> str:
     version = async_get_loaded_integration(hass, DOMAIN).version
     return f"/{PANEL_PATH}-assets/{version}"
+
+
+def _clock_client(hass, entry) -> AwtrixClient:
+    return AwtrixClient(async_get_clientsession(hass), entry.data["host"],
+                        entry.data.get("username", ""), entry.data.get("password", ""))
 
 
 async def async_setup(hass, _config) -> bool:
@@ -44,9 +51,7 @@ async def async_setup_entry(hass, entry) -> bool:
     """Start the clock runtime and register its sidebar panel."""
     if not await mqtt.async_wait_for_mqtt_client(hass):
         raise ConfigEntryNotReady(localize("Die MQTT-Integration ist noch nicht verfügbar.", getattr(hass.config, "language", "")))
-    client = AwtrixClient(async_get_clientsession(hass), entry.data["host"],
-                          entry.data.get("username", ""), entry.data.get("password", ""))
-    runtime = ClockRuntime(hass, entry, client)
+    runtime = ClockRuntime(hass, entry, _clock_client(hass, entry))
     try:
         await runtime.async_start()
         await panel_custom.async_register_panel(
@@ -67,6 +72,32 @@ async def async_unload_entry(hass, entry) -> bool:
     frontend.async_remove_panel(hass, PANEL_PATH)
     entry.runtime_data = None
     return True
+
+
+async def async_remove_entry(hass, entry) -> None:
+    """Release a firmware button lock previously acquired by this entry."""
+    if not entry.options.get(NAVIGATION_OWNED):
+        return
+    client = _clock_client(hass, entry)
+    try:
+        device = await client.request("GET", "device")
+        if not entry.data.get("uid") or not isinstance(device, dict) or device.get("uid") != entry.data["uid"]:
+            raise AwtrixError("wrong_device", "The configured address belongs to another device")
+        settings = await client.request("GET", "settings")
+        if not isinstance(settings, dict) or type(settings.get("blockNavigation")) is not bool:
+            raise AwtrixError("unsupported", "The firmware did not report the button lock setting")
+        if settings["blockNavigation"]:
+            await client.request("PATCH", "settings", {"blockNavigation": False})
+            settings = await client.request("GET", "settings")
+            if not isinstance(settings, dict) or settings.get("blockNavigation") is not False:
+                raise AwtrixError("protocol", "The firmware did not confirm that buttons are unlocked")
+    except AwtrixError as err:
+        _LOGGER.warning(
+            "Could not restore firmware button and knob control on the TC002 during removal (%s). "
+            "When the clock is reachable, open its AWTRIX web UI and switch off Block buttons under "
+            "Display → App rotation, then save.",
+            err.code,
+        )
 
 
 @websocket_api.websocket_command({
@@ -106,6 +137,7 @@ async def async_unload_entry(hass, entry) -> bool:
     vol.Optional("app_config", default=dict): dict,
     vol.Optional("app_config_expected", default=dict): dict,
     vol.Optional("restore_choices", default=dict): dict,
+    vol.Optional("backup_include_native", default=True): bool,
     vol.Optional("backup_token"): str,
     vol.Optional("backup_part", default=""): str,
     vol.Optional("backup_final", default=False): bool,
@@ -197,7 +229,8 @@ async def async_handle_command(hass, connection, message) -> None:
             case "template_delete":
                 result = await runtime.async_delete_template(key)
             case "backup_export":
-                result = await runtime.backup.async_export(message["include_entities"])
+                result = await runtime.backup.async_export(message["include_entities"],
+                                                           include_native=message["backup_include_native"])
             case "backup_preview":
                 result = await runtime.backup.async_preview(message.get("shared", {}))
             case "backup_upload":

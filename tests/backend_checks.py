@@ -5,11 +5,14 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
 import json
 from pathlib import Path
+from struct import pack
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 source = Path(__file__).resolve().parents[1] / 'custom_components/tc002_control_center'
 
@@ -87,7 +90,7 @@ class Clock:
         if method == 'GET' and path == 'device':
             return {'uid': self.uid, 'version': '1.2.3'}
         if method == 'GET' and path == 'apps':
-            return [{'name': name, 'present': True, 'inLoop': True} for name in self.apps]
+            return [{'name': name, 'origin': 'pushed', 'present': True, 'inLoop': True} for name in self.apps]
         if method == 'GET' and path == 'settings':
             return {'scroll': {'speed': 100}, 'autoTransition': True}
         if method == 'GET' and path == 'capabilities':
@@ -516,6 +519,90 @@ async def test_schedule():
         raise AssertionError('accepted conflicting rules for the same clock control')
 
 
+def zurich_zone():
+    try:
+        return ZoneInfo('Europe/Zurich')
+    except ZoneInfoNotFoundError:
+        # Windows Python has no system IANA database. Use the modern CET/CEST rule
+        # from a minimal TZif file so the tests still exercise standard ZoneInfo.
+        header = b'TZif2' + bytes(15) + pack('>6i', 0, 0, 0, 0, 1, 4)
+        standard = pack('>iBB', 3600, 0, 0) + b'CET\0'
+        rules = b'\nCET-1CEST,M3.5.0,M10.5.0/3\n'
+        return ZoneInfo.from_file(BytesIO((header + standard) * 2 + rules), key='Europe/Zurich')
+
+
+async def test_schedule_clock_changes():
+    zone = zurich_zone()
+
+    def at(month, day, hour, minute=0, *, fold=0):
+        return datetime(2026, month, day, hour, minute, tzinfo=zone, fold=fold)
+
+    window = {'id': 'dark', 'kind': 'power', 'value': False, 'days': [6], 'at': '02:30', 'until': '03:15'}
+    rules = [window]
+    assert not schedule.within_windows(rules, at(3, 29, 1, 59))
+    assert schedule.next_window_start(rules, at(3, 29, 1, 59)) == '2026-03-29T03:00:00+02:00'
+    assert schedule.within_windows(rules, at(3, 29, 3))
+    assert not schedule.within_windows(rules, at(3, 29, 3, 15))
+    assert schedule.weekly_targets(rules, at(3, 29, 3))['power']['phase'] == 'start'
+    assert schedule.weekly_targets(rules, at(3, 29, 3, 15))['power']['phase'] == 'end'
+    assert schedule.due_changes(rules, at(3, 29, 3, 30))['power'][1] is True
+
+    clock = RotationClock()
+    app = runtime.ClockRuntime(SimpleNamespace(states={}), SimpleNamespace(entry_id='summer', data={'uid': clock.uid}), clock)
+    app.plan['rules'] = rules
+    await app._read_clock()
+    await app._apply_plan(at(3, 29, 3))
+    assert clock.power is False
+    await app._apply_plan(at(3, 29, 3, 15))
+    assert clock.power is True
+    # A reset of the weekly evaluator also recovers from the previously applied bad start.
+    clock.power = False
+    app._applied['power'] = '2026-03-29T01:30:00+00:00 legacy marker'
+    await app._read_clock()
+    await app._apply_plan(at(3, 29, 4))
+    assert clock.power is True
+
+    collapsed = [window | {'at': '02:15', 'until': '02:45'}]
+    assert not schedule.within_windows(collapsed, at(3, 29, 3))
+    assert schedule.due_changes(collapsed, at(4, 5, 2, 14))['power'][1] is True
+    assert schedule.next_window_start(collapsed, at(3, 22, 3)) == '2026-04-05T02:15:00+02:00'
+    ending_in_gap = [window | {'days': [5], 'at': '22:00', 'until': '02:30'}]
+    assert schedule.within_windows(ending_in_gap, at(3, 29, 1, 59))
+    assert not schedule.within_windows(ending_in_gap, at(3, 29, 3))
+    assert schedule.due_changes(ending_in_gap, at(3, 29, 3))['power'][1] is True
+
+    later = window | {'id': 'a-later', 'at': '02:45', 'until': '03:05', 'value': True}
+    for order in ([window, later], [later, window]):
+        assert schedule.due_changes(order, at(3, 29, 3))['power'][1] is True
+        target = schedule.weekly_targets(order, at(3, 29, 3, 5))['power']
+        assert (target['rule'], target['phase'], target['value']) == ('dark', 'start', False)
+        assert schedule.due_changes(order, at(3, 29, 3, 15))['power'][1] is True
+
+    points = [{'id': f'point-{value}', 'kind': 'brightness', 'at': hour, 'value': value, 'days': [6]}
+              for hour, value in [('02:15', 20), ('02:45', 45), ('03:00', 60)]]
+    previous_point = schedule.due_changes(points[:2], at(3, 29, 1, 59))['brightness']
+    assert previous_point[0].startswith('2026-03-22T01:45:00+00:00') and previous_point[1] == 45
+    spring_point = schedule.due_changes(points[:2], at(3, 29, 3))['brightness']
+    assert spring_point[0].startswith('2026-03-29T01:00:00+00:00') and spring_point[1] == 45
+    assert schedule.due_changes(points, at(3, 29, 3))['brightness'][1] == 60
+    first_point = schedule.due_changes(points[:2], at(10, 25, 2, 45))['brightness']
+    assert first_point[0].startswith('2026-10-25T00:45:00+00:00') and first_point[1] == 45
+    assert schedule.due_changes(points[:2], at(10, 25, 2, 45, fold=1))['brightness'] == first_point
+
+    repeated = [window | {'at': '02:15', 'until': '02:45'}]
+    assert schedule.next_window_start(repeated, at(10, 25, 2)) == '2026-10-25T02:15:00+02:00'
+    assert not schedule.within_windows(repeated, at(10, 25, 2, 14))
+    assert schedule.within_windows(repeated, at(10, 25, 2, 15))
+    assert schedule.within_windows(repeated, at(10, 25, 2, 45))
+    assert schedule.within_windows(repeated, at(10, 25, 2, 10, fold=1))
+    assert not schedule.within_windows(repeated, at(10, 25, 2, 45, fold=1))
+    assert schedule.due_changes(repeated, at(10, 25, 2, 45, fold=1))['power'][1] is True
+
+    overnight_app = {'id': 'after-dark', 'kind': 'app', 'app': 'Time', 'days': [5], 'at': '22:00', 'until': '02:30'}
+    assert schedule.due_changes([overnight_app], at(10, 25, 2, 30))['app/Time'][1] is True
+    assert schedule.due_changes([overnight_app], at(10, 25, 2, 30, fold=1))['app/Time'][1] is False
+
+
 async def test_app_visibility_conditions():
     class TestClock(RotationClock):
         async def request(self, method, path, payload=None):
@@ -904,8 +991,9 @@ async def test_inputs():
     async def service_call(domain, service, data, *, blocking):
         ha_actions.append((domain, service, data, blocking))
 
-    hass = SimpleNamespace(states={}, input_events=[], services=SimpleNamespace(async_call=service_call))
-    entry = SimpleNamespace(entry_id='input', data={'uid': clock.uid},
+    hass = SimpleNamespace(states={}, input_events=[], services=SimpleNamespace(async_call=service_call),
+                           config_entries=SimpleNamespace(async_update_entry=lambda entry, *, options: setattr(entry, 'options', options)))
+    entry = SimpleNamespace(entry_id='input', data={'uid': clock.uid}, options={},
                             async_create_background_task=lambda hass, coro, name: asyncio.create_task(coro))
     app = runtime.ClockRuntime(hass, entry, clock)
     app._tick = app._warning_tick = lambda _: None
@@ -977,6 +1065,7 @@ async def test_inputs():
     assert hass.input_events[-1][1]['gesture'] == 'left_hold'
     assert ha_actions[-1] == ('scene', 'turn_on', {'entity_id': 'scene.desk'}, True)
     assert (await app.async_set_input_navigation(True, False))['controls']['blocked'] is True
+    assert entry.options['navigation_owned'] is True
     try:
         await app.async_set_input_navigation(False, False)
     except runtime.RevisionConflict:
@@ -984,13 +1073,34 @@ async def test_inputs():
     else:
         raise AssertionError('stale navigation change ignored')
     assert (await app.async_set_input_navigation(False, True))['controls']['blocked'] is False
+    assert entry.options['navigation_owned'] is False
     try:
         await app.async_save_inputs({'right': {'action': 'toggle_entity', 'target': 'script.goodnight'}}, 1)
     except model.InvalidLayout:
         pass
     else:
         raise AssertionError('toggle accepted an unsupported domain')
-    await app.async_stop()
+
+    started = asyncio.Event()
+    finished = asyncio.Event()
+    request = clock.request
+
+    async def slow_request(method, path, payload=None):
+        if (method, path) == ('PATCH', 'settings'):
+            started.set()
+            await finished.wait()
+        return await request(method, path, payload)
+
+    with patch.object(clock, 'request', new=slow_request):
+        command = asyncio.create_task(app.async_set_input_navigation(True, False))
+        await started.wait()
+        stop = asyncio.create_task(app.async_stop())
+        await asyncio.sleep(0)
+        assert app._stopped and not stop.done()
+        finished.set()
+        await command
+        await stop
+    assert clock.settings['blockNavigation'] is True
 
 
 async def test_diagnostics_recovery():
@@ -2204,15 +2314,79 @@ async def test_asset_registration_uses_manifest_version():
     spec.loader.exec_module(component)
     hass = SimpleNamespace(http=SimpleNamespace(async_register_static_paths=register_paths))
     entry = SimpleNamespace(data={"host": "clock"})
-    with patch.object(component, "AwtrixClient"), patch.object(component, "ClockRuntime", factory):
+    with patch.object(component, "AwtrixClient") as client, patch.object(component, "ClockRuntime", factory):
         assert await component.async_setup(hass, {})
         assert await component.async_setup_entry(hass, entry)
+        assert await component.async_unload_entry(hass, entry)
+        client.return_value.request.assert_not_called()
     path, folder, cache = registered[0]
     assert path == f"/tc002-control-center-assets/{version}"
     assert Path(folder) == source / "frontend" and cache
     assert registered[1]["module_url"] == f"{path}/panel.js" and registered[1]["require_admin"]
-    assert await component.async_unload_entry(hass, entry)
     assert registered[2] == "tc002-control-center" and entry.runtime_data is None
+    await test_config_entry_removal(component, hass)
+
+
+async def test_config_entry_removal(component, hass):
+    calls = []
+
+    class RemovalClock(RotationClock):
+        failure = None
+        ignore_patch = False
+
+        async def request(self, method, path, payload=None):
+            calls.append((method, path, payload))
+            if self.failure == (method, path):
+                raise AwtrixError('offline', 'device not reachable')
+            if self.ignore_patch and method == 'PATCH':
+                return {'ok': True}
+            return await super().request(method, path, payload)
+
+    clock = RemovalClock()
+    clock.settings['blockNavigation'] = True
+    original_settings = clock.settings.copy()
+    entry = SimpleNamespace(data={'host': 'clock', 'uid': clock.uid, 'username': 'reader', 'password': 'credential'}, options={})
+    get_device = ('GET', 'device', None)
+    get_settings = ('GET', 'settings', None)
+    unlock = ('PATCH', 'settings', {'blockNavigation': False})
+
+    with patch.object(component, 'AwtrixClient', return_value=clock) as factory:
+        await component.async_remove_entry(hass, entry)
+        assert not calls and clock.settings['blockNavigation'] is True
+        entry.options['navigation_owned'] = True
+        await component.async_remove_entry(hass, entry)
+        factory.assert_called_once_with(None, 'clock', 'reader', 'credential')
+        assert calls == [get_device, get_settings, unlock, get_settings]
+        assert clock.settings == original_settings | {'blockNavigation': False}
+
+        calls.clear()
+        await component.async_remove_entry(hass, entry)
+        assert calls == [get_device, get_settings]
+
+        clock.settings['blockNavigation'] = True
+        with patch.object(component._LOGGER, 'warning') as warning:
+            calls.clear()
+            clock.failure = ('GET', 'device')
+            await component.async_remove_entry(hass, entry)
+            assert calls == [get_device] and clock.settings['blockNavigation'] is True
+            assert 'Display → App rotation' in warning.call_args.args[0] and warning.call_args.args[1] == 'offline'
+
+            calls.clear()
+            clock.failure = ('PATCH', 'settings')
+            await component.async_remove_entry(hass, entry)
+            assert calls == [get_device, get_settings, unlock] and warning.call_args.args[1] == 'offline'
+
+            calls.clear()
+            clock.failure = None
+            entry.data['uid'] = 'another-device'
+            await component.async_remove_entry(hass, entry)
+            assert calls == [get_device] and warning.call_args.args[1] == 'wrong_device'
+
+            calls.clear()
+            entry.data['uid'] = clock.uid
+            clock.ignore_patch = True
+            await component.async_remove_entry(hass, entry)
+            assert calls == [get_device, get_settings, unlock, get_settings] and warning.call_args.args[1] == 'protocol'
 
 
 if __name__ == '__main__':
@@ -2220,6 +2394,7 @@ if __name__ == '__main__':
     asyncio.run(test_rotation())
     asyncio.run(test_native_indicators())
     asyncio.run(test_schedule())
+    asyncio.run(test_schedule_clock_changes())
     asyncio.run(test_app_visibility_conditions())
     asyncio.run(test_duration_and_warnings(test_model()))
     asyncio.run(test_separate_channels())

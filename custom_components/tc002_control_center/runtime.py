@@ -22,7 +22,7 @@ from .app_settings import configurable, config_path, config_values, normalize_co
 from .backup import BackupManager
 from .chart_history import ChartHistory
 from .charts import CHART_WINDOWS, chart_keys, display_colors
-from .const import DOMAIN
+from .const import DOMAIN, NAVIGATION_OWNED
 from .diagnose import ClockDiagnostics
 from .indicators import indicator_off, indicator_on, indicator_target, parse_indicators, valid_effect, visible_color
 from .inputs import ENTITY_ACTIONS, INPUT_SIGNAL, ROTARY_MODES, STEP_AXES, TURN_ACTIONS, InputDecoder, normalize_bindings
@@ -169,10 +169,12 @@ class ClockRuntime:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        try:
-            await self.diagnostics.async_stop()
-        except OSError:
-            _LOGGER.error("TC002 could not persist the connection history")
+        # Let an in-flight command finish before entry removal can update the clock.
+        async with self._lock:
+            try:
+                await self.diagnostics.async_stop()
+            except OSError:
+                _LOGGER.error("TC002 could not persist the connection history")
 
     @callback
     def _broker_status(self, connected) -> None:
@@ -506,9 +508,49 @@ class ClockRuntime:
 
     async def _read_inventory(self) -> None:
         apps = await self.client.request("GET", "apps")
-        if not isinstance(apps, list):
+        if not isinstance(apps, list) or any(not isinstance(app, dict) or not isinstance(app.get("name"), str)
+                                             for app in apps):
             raise AwtrixError("protocol", "Die Uhr hat keine gültige App-Liste gesendet.")
-        self.inventory = [item for item in apps if isinstance(item, dict) and isinstance(item.get("name"), str)]
+        self.inventory = apps
+
+    def _pushed_app_present(self, key) -> bool:
+        present = False
+        for row in self.inventory:
+            if row["name"] != key or row.get("present") is False:
+                continue
+            if type(row.get("present", True)) is not bool or row.get("origin") not in ("pushed", "script", "builtin", "module"):
+                raise AwtrixError("protocol", "Die Uhr meldet für diese App keine eindeutige Herkunft.")
+            if row["origin"] != "pushed":
+                raise AwtrixError("app_collision", "Diese App-ID ist bereits durch eine andere App auf der Uhr belegt.")
+            present = True
+        return present
+
+    async def _put_pushed_app(self, key, payload, *, sync=False) -> bool:
+        if not sync:
+            await self._read_inventory()
+        present = self._pushed_app_present(key)
+        if sync and present and self._sent.get(key) == payload:
+            return False
+        await self.client.request("PUT", f"apps/pushed/{key}", payload)
+        return True
+
+    async def _remove_pushed_app(self, key) -> None:
+        await self._read_inventory()
+        if not self._pushed_app_present(key):
+            return
+        # AWTRIX serves pushed apps and scripts through the same HTTP DELETE route.
+        missing = None
+        try:
+            await self.client.request("DELETE", f"apps/{key}")
+        except AwtrixError as err:
+            if err.status != 404:
+                raise
+            missing = err
+        await self._read_inventory()
+        if self._pushed_app_present(key):
+            if missing is not None:
+                raise missing
+            raise AwtrixError("protocol", "Die Uhr hat die Löschung der App nicht bestätigt.")
 
     async def _read_settings(self) -> None:
         settings = await self.client.request("GET", "settings")
@@ -562,8 +604,14 @@ class ClockRuntime:
         self._transitions = options
 
     async def _patch_settings(self, fields: dict) -> None:
+        previous_lock = self._settings.get("blockNavigation")
         reply = await self.client.request("PATCH", "settings", fields)
         self._settings = reply if isinstance(reply, dict) and "autoTransition" in reply else self._settings | fields
+        if isinstance(previous_lock, bool) and "blockNavigation" in fields and previous_lock != fields["blockNavigation"]:
+            # Only claim a lock this entry actually enabled on the clock.
+            self.hass.config_entries.async_update_entry(
+                self.entry, options={**self.entry.options, NAVIGATION_OWNED: fields["blockNavigation"] is True},
+            )
 
     async def _sync(self, *, manual=False) -> None:
         async with self._lock:
@@ -613,9 +661,8 @@ class ClockRuntime:
                     continue
                 try:
                     payload = await self.async_layout_payload(record["published"])
-                    if key in present and self._sent.get(key) == payload:
+                    if not await self._put_pushed_app(key, payload, sync=True):
                         continue
-                    await self.client.request("PUT", f"apps/pushed/{key}", payload)
                 except InvalidLayout as err:
                     self.error = {"code": "invalid_layout", "message": str(err)}
                 except AwtrixError as err:
@@ -1577,6 +1624,9 @@ class ClockRuntime:
             return {"key": key, "record": record}
 
     async def _stage_publish(self, key, previous, pending, payload):
+        await self._read_inventory()
+        if self._pushed_app_present(key) and not (previous["published"] or previous.get("operation")):
+            raise AwtrixError("app_collision", "Diese App-ID ist bereits durch eine andere App auf der Uhr belegt.")
         await self._write(self.records | {key: pending})
         try:
             return await self._finish_publish(key, pending, payload)
@@ -1589,7 +1639,7 @@ class ClockRuntime:
         published = pending.get("pending_layout", pending["draft"])
         if payload is None:
             payload = await self.async_layout_payload(published)
-        await self.client.request("PUT", f"apps/pushed/{key}", payload)
+        await self._put_pushed_app(key, payload)
         record = {"draft": pending["draft"], "published": published, "revision": pending["revision"] + 1}
         await self._write(self.records | {key: record})
         self._sent[key] = payload
@@ -1604,20 +1654,15 @@ class ClockRuntime:
                 if draft_only:
                     raise RevisionConflict("Die App wurde veröffentlicht oder wird übertragen. Lade die App-Liste neu.")
                 await self._read_clock()
+                await self._read_inventory()
+                self._pushed_app_present(key)
                 await self._write(self.records | {key: record | {"operation": "delete"}})
                 await self._finish_delete(key)
             else:
                 await self._write({k: value for k, value in self.records.items() if k != key})
 
     async def _finish_delete(self, key):
-        try:
-            await self.client.request("DELETE", f"apps/{key}")
-        except AwtrixError as err:
-            if err.status != 404:
-                raise
-            await self._read_inventory()
-            if any(row["name"] == key and row.get("present", True) for row in self.inventory):
-                raise
+        await self._remove_pushed_app(key)
         previous = (self.plan, self.plan_revision, self._applied, self._schedule_visibility)
         plan_rules = [rule for rule in self.plan["rules"] if rule.get("app") != key]
         visibility_rules = [rule for rule in self.plan.get("visibility_rules", []) if rule["app"] != key]
@@ -1633,7 +1678,6 @@ class ClockRuntime:
             raise
         self._sent.pop(key, None)
         self._watch_entities()
-        self.inventory = [app for app in self.inventory if app["name"] != key]
 
     async def async_test(self, document, *, wake=True) -> None:
         document = normalize_document(document)

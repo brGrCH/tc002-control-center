@@ -1,4 +1,5 @@
 import { onLanguageChange, tr } from "./i18n.js";
+import { entityField } from "./entity-fields.js";
 import { iconButton, uiIcon } from "./ui.js";
 
 export let volumeControls;
@@ -11,9 +12,22 @@ onLanguageChange(() => {
 </div>`;
 });
 
-export function appThumbnail(key, name, escape) {
+const nativeIcons = Object.freeze({
+  Time: ["clock-outline", "◷"], Date: ["calendar-month-outline", "▣"],
+  Temperature: ["thermometer", "♨"], Humidity: ["water-percent", "◈"],
+  Battery: ["battery", "▱"], Status: ["information-outline", "ⓘ"],
+});
+
+export function appThumbnail(key, name, escape, origin) {
+  const nativeIcon = origin === "builtin" && Object.hasOwn(nativeIcons, key) && nativeIcons[key];
+  const fallback = nativeIcon || (origin === "script" ? ["script-text-outline", "▤"] : ["dots-grid", "▦"]);
+  const words = String(name || key).match(/[\p{L}\p{N}]+/gu) || [];
+  const initials = words.length > 1 ? words[0][0] + words[1][0] : (words[0] || "").slice(0, 2);
+  const placeholder = !nativeIcon && origin && initials
+    ? `<span class="app-placeholder" aria-hidden="true">${uiIcon(...fallback)}${escape(initials.toUpperCase())}</span>`
+    : uiIcon(...fallback);
   return `<div class="app-thumb" data-thumb="${escape(key)}">
-    ${uiIcon("dots-grid", "▦")}<canvas width="52" height="16" hidden aria-label="${tr("Vorschau für {0}", escape(name))}"></canvas>
+    ${placeholder}<canvas width="52" height="16" hidden aria-label="${tr("Vorschau für {0}", escape(name))}"></canvas>
   </div>`;
 }
 
@@ -55,7 +69,7 @@ export function newVisibilityCondition() {
   return { entity: "", operator: "equals", threshold: "" };
 }
 
-export function visibilityRuleFields(rule, states, escape) {
+export function visibilityRuleFields(rule, escape) {
   const option = (value, label, current) => `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`;
   const mode = `<label>${tr("Wann ist die App sichtbar?")}
     <select data-app-visibility-field="mode">
@@ -64,20 +78,15 @@ export function visibilityRuleFields(rule, states, escape) {
       ${option("hide_when", tr("Ausblenden, wenn …"), rule.mode)}
     </select></label>`;
   if (!rule.mode) return mode;
-  const entityOptions = Object.entries(states).sort(([a], [b]) => a.localeCompare(b)).map(([id, state]) =>
-    `<option value="${escape(id)}">${escape(state.attributes?.friendly_name || id)}</option>`).join("");
   const rows = rule.conditions.map((condition, index) => {
     const numeric = !["equals", "not_equals"].includes(condition.operator);
     return `<fieldset class="visibility-condition" data-visibility-condition="${index}">
       <legend>${tr("Bedingung")} ${index + 1}</legend>
       <div class="section-heading">
-        <label>${tr("Entität")}<input data-app-visibility-field="entity" list="visibility-entities" maxlength="255"
-          spellcheck="false" autocomplete="off" placeholder="${tr("z. B. binary_sensor.anwesenheit")}"
-          value="${escape(condition.entity)}"></label>
+        ${entityField(tr("Entität"), condition.entity, 'data-app-visibility-field="entity"', escape)}
         ${iconButton("app-times-condition-remove", "trash-can-outline", tr("Bedingung {0} entfernen", index + 1), "×",
           `data-key="${index}" ${rule.conditions.length <= 1 ? "disabled" : ""}`)}
       </div>
-      <small data-visibility-current></small>
       <div class="pair">
         <label>${tr("Vergleich")}<select data-app-visibility-field="operator">${Object.entries(visibilityOperators)
           .map(([value, label]) => option(value, label, condition.operator)).join("")}</select></label>
@@ -91,7 +100,6 @@ export function visibilityRuleFields(rule, states, escape) {
     ${rule.conditions.length > 1 ? `<label>${tr("Bedingungen verknüpfen")}<select data-app-visibility-field="match">
       ${option("all", tr("Alle müssen zutreffen (UND)"), rule.match)}${option("any", tr("Mindestens eine muss zutreffen (ODER)"), rule.match)}
     </select></label>` : ""}
-    <datalist id="visibility-entities">${entityOptions}</datalist>
     <datalist id="visibility-values"><option value="on">${tr("Ein")}</option><option value="off">${tr("Aus")}</option></datalist>
     ${rows}
     <div><button class="with-icon" data-action="app-times-condition-add" ${rule.conditions.length >= 6 ? "disabled" : ""}>

@@ -59,10 +59,11 @@ const device = () => ({apps:structuredClone(apps),apps_version:'fixture-version'
   diagnostics:structuredClone(diagnoseState),templates:structuredClone(layoutTemplates),backup:structuredClone(backupState),color_palette:colorPalette});
 const states = {'sensor.living_room_co2': {entity_id:'sensor.living_room_co2',state:'925',attributes:{unit_of_measurement:'ppm',friendly_name:'CO₂ Wohnzimmer'}},
   'sensor.hall_lux': {entity_id:'sensor.hall_lux', state:'260', attributes:{unit_of_measurement:'lx', device_class:'illuminance'}},
-  'binary_sensor.motion': {entity_id:'binary_sensor.motion', state:'off', attributes:{friendly_name:'Bewegungsmelder'}},
+  'binary_sensor.motion': {entity_id:'binary_sensor.motion', state:'off', attributes:{friendly_name:'Bewegungsmelder', device_class:'motion'}},
   'script.goodnight': {entity_id:'script.goodnight', state:'off', attributes:{friendly_name:'Gute Nacht'}}};
 const languageCase = new URL(location.href).searchParams.get('language');
 const featureCase = new URL(location.href).searchParams.has('features');
+const reviewCase = new URL(location.href).searchParams.get('review');
 panel.hass = {states, language:languageCase || 'de-CH', async callWS(message) {
   const fields = structuredClone(message);
   calls.push(fields);
@@ -192,10 +193,133 @@ function pickColor(hex) {
   find(`.palette-swatch[data-key="${hex}"]`).click();
   assert(!find('#panel-dialog').open, 'the selection did not close the palette');
 }
+async function reviewChecks() {
+  const english = languageCase === 'en';
+  const label = (de, en) => english ? en : de;
+  const reviewName = 'Licht im Flur';
+  const picker = '#entity-dialog';
+  const choose = (trigger, query, id) => {
+    trigger.click();
+    assert(find(picker).open && root.activeElement.id === 'editor-source-query', 'entity search did not receive focus');
+    input('#editor-source-query', query);
+    const result = find(`[data-source-result][data-key="${id}"]`);
+    assert(result?.checkVisibility(), `entity picker could not find ${id}`);
+    assert(keyDown('ArrowDown') && root.activeElement === result && keyDown('ArrowUp'), 'entity keyboard navigation failed');
+    assert(keyDown('Enter') && !find(picker).open && root.activeElement === trigger, 'selection did not close the dialog and restore focus');
+    return result.textContent;
+  };
+  const stylesheet = root.querySelector('link[rel="stylesheet"]');
+  if (!stylesheet.sheet) await new Promise(resolve => stylesheet.addEventListener('load', resolve, {once:true}));
+  assert(window.innerWidth === 390, 'review frame does not have a 390 px viewport');
+  await panel.refresh();
+  panel.thumbnails.clear();
+  panel.thumbnailSample = null;
+  panel.paintAppThumbnails();
+  assert(shown('[data-thumb="Date"] ha-icon[icon="mdi:calendar-month-outline"]') &&
+    shown('[data-thumb="Time"] ha-icon[icon="mdi:clock-outline"]') &&
+    shown('[data-thumb="Status"] ha-icon[icon="mdi:information-outline"]') && !shown('[data-thumb="Date"] canvas'),
+    'native apps need distinct fallbacks before their first stable frame');
+  await panel.frame();
+  await panel.frame();
+  assert(shown('[data-thumb="Date"] canvas') && !shown('[data-thumb="Date"] ha-icon'),
+    'the live thumbnail did not replace the native fallback icon');
+  click('new');
+  input('[data-doc="name"]', reviewName);
+  input('[data-field="text"]', 'Abends');
+  assert(shown('#editor-settings-area') && shown('.editor-nav [data-action="editor-jump-properties"]') &&
+    shown('.editor-nav [data-action="editor-jump-preview"]') && find('.editor').scrollWidth === find('.editor').clientWidth,
+    'the compact editor has hidden settings, missing section shortcuts or horizontal overflow');
+  click('editor-jump-properties');
+  assert(root.activeElement.id === 'editor-inspector-title' && shown('#editor-settings-area'), 'the properties shortcut did not move focus');
+  find('#inspector [data-action="editor-jump-preview"]').click();
+  assert(root.activeElement.id === 'editor-app-title' && shown('#preview') && !shown('#boxes') &&
+    shown('#editor-settings-area'), 'the preview shortcut did not show the clean preview and retain app settings');
+  const source = find('[data-action="editor-source-open"]');
+  assert(choose(source, 'wohnzimmer co2', 'sensor.living_room_co2').includes('CO₂ Wohnzimmer') &&
+    find('[data-element-reading]').textContent.includes('925 ppm'), 'the editor did not preserve the friendly entity reading');
+  click('warnings');
+  click('overview');
+  assert(shown('.resume-editor [data-action="editor-resume"]') &&
+    find('.resume-editor').textContent.includes(reviewName) &&
+    find('.resume-editor').textContent.includes(label('Entwurf fortsetzen', 'Resume draft')),
+    'an unsaved new app has no visible resume action after navigation');
+  click('new');
+  assert(find('#panel-dialog').open && root.activeElement.value === 'cancel', 'replacing an unsaved draft did not open a safe confirmation');
+  find('#panel-dialog button[value="cancel"]').click();
+  await wait();
+  click('editor-resume');
+  assert(find('[data-doc="name"]').value === reviewName && find('[data-field="text"]').value === 'Abends' &&
+    panel.selectedRegion.entity === 'sensor.living_room_co2' && !calls.some(({action}) => action === 'save' || action === 'publish'),
+    'resuming the draft lost edits or wrote them to the device');
+  find('.editor-options summary').click();
+  click('layout-app-export');
+  assert(find('[name="layout-privacy"]:checked').closest('label').textContent.includes(label('Ohne Entitäts-IDs', 'Without entity IDs')) &&
+    find('#panel-dialog').textContent.includes(label('Namen und Texte bleiben erhalten.', 'The export includes names and text.')),
+    'layout export did not explain exactly what is shared');
+  find('#panel-dialog button[value="close"]').click();
+  click('warnings');
+  click('warning-new');
+  const warning = '[data-notification-section="trigger"] [data-entity-field]';
+  choose(find(`${warning} button`), 'wohnzimmer co2', 'sensor.living_room_co2');
+  assert(find(`${warning} [data-entity-reading]`).textContent.includes('CO₂ Wohnzimmer') &&
+    find(`${warning} [data-entity-reading]`).textContent.includes('925 ppm'), 'notification entity status is missing');
+  panel.hass = {...panel._hass, states:{...states, 'sensor.living_room_co2':{...states['sensor.living_room_co2'], state:'unavailable'}}};
+  assert(find(`${warning} [data-entity-reading]`).textContent.includes(label('Nicht verfügbar', 'Unavailable')),
+    'notification state changes did not report an unavailable sensor');
+  panel.hass = {...panel._hass, states};
+  click('indicators');
+  const indicator = '[data-indicator-id="2"]';
+  input(`${indicator} [data-indicator-mode]`, 'rules');
+  choose(find(`${indicator} [data-entity-field] button`), 'binary_sensor.motion', 'binary_sensor.motion');
+  assert(find(`${indicator} [data-entity-reading]`).textContent.includes('Bewegungsmelder'), 'indicator entity status is missing');
+  click('display');
+  const lux = find('#light-sensor-form [data-entity-field] button');
+  lux.click();
+  assert(find('#entity-picker-filter').value === 'lux' && !shown('[data-source-result][data-key="sensor.living_room_co2"]') &&
+    shown('[data-source-result][data-key="sensor.hall_lux"]'), 'display entity search did not default to light sensors');
+  input('#entity-picker-filter', 'motion');
+  assert(shown('[data-source-result][data-key="binary_sensor.motion"]') && !shown('[data-source-result][data-key="sensor.hall_lux"]'),
+    'changing the search filter did not update the results');
+  find('#entity-dialog button[value="close"]').click();
+  assert(root.activeElement === lux, 'the entity dialog close button stranded keyboard focus');
+  choose(lux, 'hall lux', 'sensor.hall_lux');
+  assert(find('#light-sensor-form [data-entity-reading]').textContent.includes('260 lx'), 'display lux status is missing');
+  click('overview');
+  const date = '[data-app-search-label="Date Date"]';
+  assert(find(`${date} [data-action="rotation-disable"]`).textContent.includes(label('Jetzt ausblenden', 'Hide now')) &&
+    find(`${date} [data-action="app-times-open"]`).textContent.includes(label('Regeln & Zeiten', 'Rules & schedules')),
+    'manual hiding and configuring rules are not distinguishable');
+  find(`${date} [data-action="app-times-open"]`).click();
+  input('[data-app-visibility-field="mode"]', 'show_when');
+  const condition = '[data-visibility-condition="0"]';
+  choose(find(`${condition} [data-entity-field] button`), 'wohnzimmer co2', 'sensor.living_room_co2');
+  assert(find('#panel-dialog').open && find(`${condition} [data-entity-reading]`).textContent.includes('925 ppm') &&
+    find('[data-app-visibility-field="mode"]').value === 'show_when', 'entity selection closed the underlying rule form or lost the condition');
+  return 'PASS 390 px editor, draft recovery, native app icons, entity filters and focus, and export labels';
+}
+
 try {
   const darkMode = new URL(location.href).searchParams.get('theme') === 'dark';
   panel.hass = {...panel._hass, themes:{darkMode}};
-  if (featureCase) {
+  if (reviewCase === '1') {
+    panel.hidden = true;
+    panel.style.display = 'none';
+    const frame = document.createElement('iframe');
+    frame.title = '390 px review fixture';
+    frame.style.cssText = 'display:block;width:390px;height:840px;border:0';
+    const frameUrl = new URL(location.href);
+    frameUrl.searchParams.set('review', 'inner');
+    frame.src = frameUrl;
+    const result = new Promise(resolve => {
+      window.addEventListener('message', event => {
+        if (event.origin === location.origin && event.source === frame.contentWindow) resolve(event.data);
+      });
+    });
+    document.body.insertBefore(frame, document.querySelector('output'));
+    document.querySelector('output').textContent = await result;
+  } else if (reviewCase === 'inner') {
+    document.querySelector('output').textContent = await reviewChecks();
+  } else if (featureCase) {
     const sheet = root.querySelector('link[rel="stylesheet"]');
     if (!sheet.sheet) await new Promise(resolve => sheet.addEventListener('load', resolve, {once:true}));
     await panel.refresh();
@@ -1355,7 +1479,7 @@ try {
   };
   click('icon-open');
   await wait();
-  input('#icon-filter','battery');
+  input('#icon-filter',languageCase === 'en' ? 'battery' : 'Akku');
   click('icon-search');
   await wait();
   for (let i = 0; i < 24 && !find('#icon-online-results [data-icon-preview]'); i++) await wait();
@@ -1563,4 +1687,5 @@ try {
   document.querySelector('output').textContent = 'PASS search, layout limits, editor history, conflicts, live frames, notifications and backup';
   }
 } catch (error) { document.querySelector('output').textContent = `FAIL ${error.message} ${error.stack?.split('\n')[1]?.trim() || ''}`; }
+if (reviewCase === 'inner') window.parent.postMessage(document.querySelector('output').textContent, location.origin);
 </script>

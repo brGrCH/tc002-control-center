@@ -1,4 +1,5 @@
 import { onLanguageChange, tr } from "./i18n.js";
+import { entityField } from "./entity-fields.js";
 import { editorColorField, iconButton, uiIcon } from "./ui.js";
 import { animationFields } from "./charts.js";
 
@@ -145,8 +146,7 @@ export function regionRuleForm(region, escape, hasPreset) {
         <h4>${tr("Wenn")}</h4>
         <label>${tr("Entität")}<select data-region-rule="source">
           ${option("element", tr("Entität des Elements"), source)}${option("own", tr("Andere Entität"), source)}</select></label>
-        ${source === "own" ? `<label>${tr("Regel-Entität")}<input data-region-rule="entity" list="entities" value="${escape(rule.entity)}"
-          placeholder="${tr("Entität auswählen")}" spellcheck="false" autocomplete="off"></label>` : ""}
+        ${source === "own" ? entityField(tr("Regel-Entität"), rule.entity, 'data-region-rule="entity"', escape) : ""}
         <div class="pair"><label>${tr("Vergleich")}<select data-region-rule="operator">
           ${Object.entries(comparisons).map(([key, label]) => option(key, label, rule.operator)).join("")}</select></label>
           <label>${tr("Vergleichswert")}<input data-region-rule="threshold" maxlength="120" placeholder="${tr("z. B. 1200 oder on")}"

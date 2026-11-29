@@ -413,13 +413,37 @@ export async function rasterizeGif(file, name) {
   }
 }
 
+// Iconify indexes English icon names. Only translate the user's explicit search.
+const catalogKeywords = new Map(Object.entries({
+  kueche: "kitchen", wohnzimmer: "sofa", schlafzimmer: "bed", bad: "bath", badezimmer: "bath",
+  arbeitszimmer: "desk", kinderzimmer: "baby", flur: "door", balkon: "balcony", garten: "garden",
+  haus: "home", wohnung: "home", moebel: "furniture", stuhl: "chair", tisch: "table",
+  bett: "bed", schrank: "wardrobe", kuehlschrank: "fridge", herd: "stove", ofen: "oven",
+  waschmaschine: "washing machine", saugroboter: "robot vacuum", geschirrspueler: "dishwasher",
+  bewegung: "motion", bewegungsmelder: "motion sensor", bewegungssensor: "motion sensor",
+  praesenzmelder: "motion sensor", tuer: "door", fenster: "window", fensterkontakt: "window sensor",
+  schalter: "switch", steckdose: "power plug", lampe: "lamp", licht: "light", helligkeit: "brightness",
+  heizung: "radiator", temperatur: "thermometer", luftfeuchte: "humidity", feuchtigkeit: "humidity",
+  lueftung: "fan", luefter: "fan", luftqualitaet: "air quality", strom: "electricity",
+  stromzaehler: "meter electric", solaranlage: "solar panel", akku: "battery", laden: "charging",
+  "tuer offen": "door open", "licht an": "lightbulb on", "licht aus": "lightbulb off",
+  uhr: "clock", wecker: "alarm clock", wetter: "weather", sonne: "sun", regen: "rain",
+  wolke: "cloud", schnee: "snow", musik: "music", lautstaerke: "volume", warnung: "alert",
+}));
+
+function catalogQuery(term) {
+  const key = term.trim().toLowerCase().replaceAll("ä", "ae").replaceAll("ö", "oe")
+    .replaceAll("ü", "ue").replaceAll("ß", "ss").replace(/\s+/g, " ");
+  return catalogKeywords.get(key) ?? term.trim();
+}
+
 export async function searchIconify(term) {
   const groups = [false, true].map((color) => Object.keys(iconCatalogs)
     .filter((key) => Boolean(iconCatalogs[key].color) === color));
   const responses = await Promise.allSettled(groups.map(async (catalogs, index) => {
     const limit = index === 0 ? 32 : 64;
     const url = new URL("https://api.iconify.design/search");
-    url.search = new URLSearchParams({ query: term, prefixes: catalogs.join(","), limit: String(limit) });
+    url.search = new URLSearchParams({ query: catalogQuery(term), prefixes: catalogs.join(","), limit: String(limit) });
     const response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000) });
     if (!response.ok) throw new Error(tr("Online-Katalog nicht erreichbar"));
     const data = await response.json();

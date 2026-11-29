@@ -1,4 +1,5 @@
-import { onLanguageChange, tr, uiLocale } from "./i18n.js";
+import { onLanguageChange, tr } from "./i18n.js";
+import { entityField } from "./entity-fields.js";
 import { allDays, weekdayPicker } from "./display-panel.js";
 import { iconButton, uiIcon } from "./ui.js";
 
@@ -42,7 +43,7 @@ onLanguageChange(() => {
 </div>`;
 });
 
-export function warningFields(config, states, escape) {
+export function warningFields(config, escape) {
   const input = (field, label, type, limits = "") => `<label>${label}<input data-warning="${field}"
     type="${type}" ${limits} value="${escape(config[field])}"></label>`;
   const select = (field, label, options) => `<label>${label}<select data-warning="${field}">
@@ -50,10 +51,6 @@ export function warningFields(config, states, escape) {
       `<option value="${key}" ${String(config[field] ?? "") === key ? "selected" : ""}>${escape(name)}</option>`).join("")}
     </select></label>`;
   const checkbox = (field, label) => `<label class="check"><input type="checkbox" data-warning="${field}" ${config[field] ? "checked" : ""}>${label}</label>`;
-  const stateName = (id, state) => state.attributes?.friendly_name || id;
-  const entities = Object.entries(states).sort(([leftId, left], [rightId, right]) =>
-    stateName(leftId, left).localeCompare(stateName(rightId, right), uiLocale()))
-    .map(([id, state]) => `<option value="${escape(id)}">${escape(stateName(id, state))}</option>`).join("");
   const showDisplay = config.display_timing.mode !== "off";
   const elements = config.layout?.regions.length ?? 1;
   return `<section class="notification-section" data-notification-section="trigger">
@@ -61,12 +58,10 @@ export function warningFields(config, states, escape) {
     ${input("name", "Name", "text", tr("maxlength=\"80\" placeholder=\"z. B. CO₂ Wohnzimmer\""))}
     <div class="notification-condition">
       <div class="notification-fields notification-comparison">
-        ${input("entity", tr("Home-Assistant-Entität"), "text", tr("list=\"warning-entities\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Entität auswählen\""))}
-        <datalist id="warning-entities">${entities}</datalist>
+        ${entityField(tr("Home-Assistant-Entität"), config.entity, 'data-warning="entity"', escape)}
         ${select("operator", tr("Vergleich"), { above: tr("Zahl grösser als"), below: tr("Zahl kleiner als"), equals: tr("Zustand ist gleich") })}
         ${input("threshold", tr("Vergleichswert"), "text", tr("maxlength=\"120\" placeholder=\"z. B. 1200 oder on\""))}
       </div>
-      <p id="notification-reading" class="muted"></p>
     </div>
     <div class="notification-fields">
       ${select("end", tr("Wann soll sie enden?"), { condition: tr("Sobald die Bedingung endet"), duration: tr("Nach einer festen Dauer"), ack: tr("Nach manueller Quittierung") })}

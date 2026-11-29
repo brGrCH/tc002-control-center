@@ -13,6 +13,8 @@ DEFAULT_SENSOR = {"entity": "", "full_lux": 300, "min": 8, "max": 100}
 DEFAULT_POWER_CONTROL = {"mode": "schedule", "entity": "", "off_delay": 60}
 MAX_VISIBILITY_CONDITIONS = 6
 MAX_INDICATOR_RULES = 6
+# A window can disappear for one week when both ends fall in a clock change.
+WEEKLY_HORIZON = 14
 
 
 class InvalidSchedule(ValueError):
@@ -71,6 +73,26 @@ def normalize_window(raw):
     return {"at": start, "until": end, "days": _weekdays(raw.get("days"))}
 
 
+def _resolve_wall_time(wall, tz, *, end=False):
+    """Resolve an opening once, keep a window open through a repeated closing time."""
+    first = wall.replace(tzinfo=tz).astimezone(timezone.utc)
+    second = wall.replace(tzinfo=tz, fold=1).astimezone(timezone.utc)
+    if first == second:
+        return first
+    if first.astimezone(tz).replace(tzinfo=None) == wall:
+        return second if end else first
+
+    # During a forward jump the two offsets bracket the transition in UTC.
+    before, after = second, first
+    while after - before > datetime.resolution:
+        middle = before + (after - before) / 2
+        if middle.astimezone(tz).replace(tzinfo=None) < wall:
+            before = middle
+        else:
+            after = middle
+    return after
+
+
 def _week_occurrences(rule, local_now, lookback):
     start_time = time.fromisoformat(rule["at"])
     finish_time = time.fromisoformat(rule["until"]) if "until" in rule else None
@@ -78,24 +100,27 @@ def _week_occurrences(rule, local_now, lookback):
         day = local_now.date() - timedelta(days=back)
         if day.weekday() not in rule["days"]:
             continue
-        start = datetime.combine(day, start_time, local_now.tzinfo).astimezone(timezone.utc)
+        wall_start = datetime.combine(day, start_time)
+        start = _resolve_wall_time(wall_start, local_now.tzinfo)
         finish = None
         if finish_time is not None:
             end_day = day + timedelta(days=finish_time <= start_time)
-            finish = datetime.combine(end_day, finish_time, local_now.tzinfo).astimezone(timezone.utc)
-        yield start, finish
+            finish = _resolve_wall_time(datetime.combine(end_day, finish_time), local_now.tzinfo, end=True)
+            if finish <= start:
+                continue
+        yield start, finish, wall_start
 
 
 def within_windows(windows, local_now):
     now_utc = local_now.astimezone(timezone.utc)
-    return any(start <= now_utc < end for rule in windows for start, end in _week_occurrences(rule, local_now, 2))
+    return any(start <= now_utc < end for rule in windows for start, end, _ in _week_occurrences(rule, local_now, 2))
 
 
 def next_window_start(windows, local_now):
     """Return the next weekly opening, expressed in Home Assistant local time."""
     now = local_now.astimezone(timezone.utc)
-    future = local_now + timedelta(days=7)
-    first = min((start for rule in windows for start, _ in _week_occurrences(rule, future, 8)
+    future = local_now + timedelta(days=WEEKLY_HORIZON)
+    first = min((start for rule in windows for start, _, _ in _week_occurrences(rule, future, WEEKLY_HORIZON + 1)
                  if start > now), default=None)
     return first.astimezone(local_now.tzinfo).isoformat() if first is not None else None
 
@@ -293,27 +318,27 @@ def weekly_targets(rules, local_now):
         latest = None
         active = None
         for rule in group:
-            for start, end in _week_occurrences(rule, local_now, 9):
+            for start, end, wall_start in _week_occurrences(rule, local_now, WEEKLY_HORIZON + 1):
                 if start > now:
                     continue
-                event = (start, 1, rule["id"], rule.get("value"))
+                # Touching windows start before an end takes effect. If a clock
+                # change collapses starts to one instant, the later wall time wins.
+                event = (start, 1, wall_start, rule["id"], rule.get("value"))
                 if end is not None:
-                    if end <= now and end > start:
-                        event = (end, 0, rule["id"], not rule.get("value"))
-                    elif end > now and (active is None or start > active[0]):
-                        active = (start, rule.get("value"), rule["id"])
-                if latest is None or event[:3] > latest[:3]:
+                    if end <= now:
+                        event = (end, 0, None, rule["id"], not rule.get("value"))
+                    elif active is None or event[:4] > active[:4]:
+                        active = event
+                if latest is None or event[:4] > latest[:4]:
                     latest = event
         if latest is not None:
-            occurrence, is_start, rule_id, value = latest
+            occurrence, is_start, _, rule_id, value = latest
             if key.startswith("app/") or (key == "power" and any("until" in rule for rule in group)):
                 signature = sorted(group, key=lambda item: item["id"])
                 if key.startswith("app/"):
                     value = active is not None
                 elif not is_start and active is not None:
-                    value = active[1]
-                    rule_id = active[2]
-                    is_start = True
+                    _, is_start, _, rule_id, value = active
             else:
                 signature = next(rule for rule in group if rule["id"] == rule_id)
             marker = occurrence.isoformat() + " " + json.dumps(signature, sort_keys=True, separators=(",", ":"))

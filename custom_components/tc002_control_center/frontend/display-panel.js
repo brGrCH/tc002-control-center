@@ -1,4 +1,5 @@
-import { onLanguageChange, tr, uiLocale } from "./i18n.js";
+import { onLanguageChange, tr } from "./i18n.js";
+import { entityField } from "./entity-fields.js";
 import { iconButton, uiIcon } from "./ui.js";
 
 const weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
@@ -89,10 +90,8 @@ export function appTimeFields(rules, escape) {
   </article>`).join("") || `<p class="muted">${tr("Kein Zeitfenster hinterlegt.")}</p>`;
 }
 
-export function sensorForm(sensor, options, escape) {
-  return `<label>${tr("Helligkeitssensor (Lux)")}<input data-sensor="entity" list="lux-entities" placeholder="${tr("Entität auswählen")}"
-    autocomplete="off" spellcheck="false" value="${escape(sensor.entity)}"></label>
-    <datalist id="lux-entities">${options}</datalist>
+export function sensorForm(sensor, escape) {
+  return `${entityField(tr("Helligkeitssensor (Lux)"), sensor.entity, 'data-sensor="entity"', escape, "lux")}
     <div id="lux-range" class="sensor-settings" ${sensor.entity ? "" : "hidden"}>
       <div class="sensor-range">
         <label>${tr("Bei Dunkelheit (%)")}<input data-sensor="min" type="number" min="0" max="100" value="${sensor.min}"></label>
@@ -103,14 +102,7 @@ export function sensorForm(sensor, options, escape) {
     </div>`;
 }
 
-export function powerForm(control, states, escape) {
-  const relevant = Object.entries(states).filter(([id, state]) =>
-    /^(binary_sensor|input_boolean|switch|light)\./.test(id) || ["on", "off"].includes(state.state));
-  const rank = (state) => control.mode === "motion" && ["motion", "occupancy", "presence"].includes(state.attributes?.device_class) ? 0 : 1;
-  const entityLabel = (id, state) => state.attributes?.friendly_name || id;
-  const options = relevant.sort(([a, left], [b, right]) =>
-    rank(left) - rank(right) || entityLabel(a, left).localeCompare(entityLabel(b, right), uiLocale()))
-    .map(([id, state]) => `<option value="${escape(id)}">${escape(entityLabel(id, state))}</option>`).join("");
+export function powerForm(control, escape) {
   const choices = [
     ["schedule", "calendar-clock", "◷", tr("Manuell und nach Zeitplan"), tr("Schalte selbst oder lege Uhrzeiten fest.")],
     ["entity", "toggle-switch-outline", "⊙", tr("Schalter oder Helfer"), tr("Das Display folgt dem Zustand einer Entität.")],
@@ -121,9 +113,9 @@ export function powerForm(control, states, escape) {
       value="${value}" ${control.mode === value ? "checked" : ""}><span>${uiIcon(icon, fallback)}
       <span class="power-mode-copy"><strong>${label}</strong><small>${description}</small></span></span></label>`).join("")}
     </fieldset>
-    ${control.mode === "schedule" ? "" : `<label>${control.mode === "motion" ? tr("Bewegungs- oder Präsenzsensor") : tr("Entität für Ein und Aus")}
-      <input data-power-control="entity" list="power-entities" placeholder="${control.mode === "motion" ? "binary_sensor.…" : "input_boolean.…"}"
-        autocomplete="off" spellcheck="false" value="${escape(control.entity)}"></label><datalist id="power-entities">${options}</datalist>
+    ${control.mode === "schedule" ? "" : `
+      ${entityField(control.mode === "motion" ? tr("Bewegungs- oder Präsenzsensor") : tr("Entität für Ein und Aus"),
+        control.entity, 'data-power-control="entity"', escape, control.mode === "motion" ? "motion" : "binary")}
       ${control.mode === "motion" ? `<label>${tr("Ohne Bewegung ausschalten nach (Sekunden)")}
         <input data-power-control="off_delay" type="number" min="0" max="86400" step="1" value="${control.off_delay}"></label>` : ""}
       <p class="muted">${tr("Ein «Aus»-Zeitfenster hat Vorrang vor der Entität. Manuelles Schalten gilt bis zum nächsten Wechsel.")}</p>`}`;

@@ -25,18 +25,20 @@ def indicator_off(current) -> dict:
     return {"color": None, **{key: current[key] for key in TIMING_FIELDS}}
 
 
+def parse_indicator(row) -> dict | None:
+    if (not isinstance(row, dict) or type(row.get("on")) is not bool
+            or not isinstance(row.get("color"), str) or not COLOR.fullmatch(row["color"])
+            or any(type(row.get(field)) is not int or not 0 <= row[field] <= 65535 for field in TIMING_FIELDS)):
+        return None
+    return {"on": row["on"], "color": row["color"].upper(), "blinkMs": row["blinkMs"], "fadeMs": row["fadeMs"]}
+
+
 def parse_indicators(rows) -> list[dict]:
     """Validate firmware status and normalize its RGB strings."""
     if not isinstance(rows, list) or len(rows) != 3:
         return []
-    parsed = []
-    for row in rows:
-        if (not isinstance(row, dict) or type(row.get("on")) is not bool
-                or not isinstance(row.get("color"), str) or not COLOR.fullmatch(row["color"])
-                or any(type(row.get(field)) is not int or not 0 <= row[field] <= 65535 for field in TIMING_FIELDS)):
-            return []
-        parsed.append({"on": row["on"], "color": row["color"].upper(), "blinkMs": row["blinkMs"], "fadeMs": row["fadeMs"]})
-    return parsed
+    parsed = [parse_indicator(row) for row in rows]
+    return parsed if all(parsed) else []
 
 
 def indicator_target(config, read_entity):

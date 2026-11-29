@@ -1,4 +1,5 @@
 import { onLanguageChange, tr, uiLocale } from "./i18n.js";
+import { entityName, entityValue } from "./entity-fields.js";
 import { uiIcon } from "./ui.js";
 
 function searchable(text) {
@@ -22,34 +23,45 @@ onLanguageChange(() => {
   <div id="workspace-results"></div></div>`;
 });
 
-export let sourcePicker;
-onLanguageChange(() => {
-  sourcePicker = `<div class="layout-dialog-body editor-source-picker">
-  <div class="section-heading"><h2 id="dialog-title">${tr("Messwert wählen")}</h2>
-    <form method="dialog"><button value="close">${tr("Schliessen")}</button></form></div>
-  <label class="search-box">${uiIcon("magnify", "⌕")}<span class="sr-only">${tr("Messwerte suchen")}</span>
-    <input type="search" id="editor-source-query" placeholder="${tr("Nach Name oder Sensor suchen")}" aria-describedby="dialog-description" autofocus></label>
-  <p id="dialog-description" class="muted">${tr("Wähle einen Messwert von Home Assistant.")}</p>
-  <div id="editor-source-results"></div>
-  <button class="text-button" data-action="editor-source-choose" data-key="">${tr("Ohne Messwert verwenden")}</button></div>`;
-});
+const entityFilters = {
+  all: ["Alle Entitäten", () => true],
+  sensor: ["Sensoren", (id) => /^(sensor|binary_sensor)\./.test(id)],
+  numeric: ["Zahlenwerte", (_id, state) => Boolean(state.attributes?.unit_of_measurement) || /^-?\d+(\.\d+)?$/.test(state.state)],
+  binary: ["Ein/Aus-Zustände", (id, state) => /^(binary_sensor|input_boolean|switch|light)\./.test(id) || ["on", "off"].includes(state.state)],
+  motion: ["Bewegung und Präsenz", (_id, state) => ["motion", "occupancy", "presence"].includes(state.attributes?.device_class)],
+  lux: ["Lux-Sensoren", (_id, state) => state.attributes?.device_class === "illuminance" || state.attributes?.unit_of_measurement === "lx"],
+};
 
-export function sourceMatches(states, query, current, escape) {
+export function sourcePicker(filter, clearLabel) {
+  return `<div class="layout-dialog-body editor-source-picker">
+  <div class="section-heading"><h2 id="entity-dialog-title">${tr("Entität auswählen")}</h2>
+    <form method="dialog"><button value="close">${tr("Schliessen")}</button></form></div>
+  <label class="search-box">${uiIcon("magnify", "⌕")}<span class="sr-only">${tr("Entitäten suchen")}</span>
+    <input type="search" id="editor-source-query" placeholder="${tr("Nach Name oder Entitäts-ID suchen")}" aria-describedby="entity-dialog-description" autofocus></label>
+  <label class="entity-filter">${tr("Entitäten filtern")}<select id="entity-picker-filter">${Object.entries(entityFilters)
+    .map(([value, [label]]) => `<option value="${value}" ${value === filter ? "selected" : ""}>${tr(label)}</option>`).join("")}</select></label>
+  <p id="entity-dialog-description" class="muted">${tr("Mit ↑ und ↓ wählen, mit Enter öffnen.")}</p>
+  <p id="entity-picker-feedback" class="muted workspace-more" role="status"></p>
+  <div id="editor-source-results"></div>
+  <button class="text-button" data-action="editor-source-choose" data-key="">${clearLabel}</button></div>`;
+}
+
+export function sourceMatches(states, query, filter, current, escape) {
+  const matchesFilter = entityFilters[filter]?.[1] || entityFilters.all[1];
   const entries = Object.entries(states).flatMap(([key, state]) => {
-    const label = state.attributes?.friendly_name || key;
-    return matchesWords(`${label} ${key}`, query) ? [{ key, label, state }] : [];
+    const label = entityName(key, state);
+    return matchesFilter(key, state) && matchesWords(`${label} ${key}`, query) ? [{ key, label, state }] : [];
   });
   entries.sort((left, right) => Number(right.key === current) - Number(left.key === current) ||
-    Number(right.key.startsWith("sensor.")) - Number(left.key.startsWith("sensor.")) || left.label.localeCompare(right.label, uiLocale()));
-  if (!entries.length) return `<p class="muted workspace-more" role="status">${tr("Keine passenden Messwerte.")}</p>`;
-  return `<div class="workspace-results-list">${entries.slice(0, 18).map(({ key, label, state }) => {
-    const unit = state.attributes?.unit_of_measurement;
-    const value = ["unavailable", "unknown", ""].includes(state.state) ? tr("Nicht verfügbar") :
-      [state.state, unit].filter(Boolean).join(" ");
+    left.label.localeCompare(right.label, uiLocale()) || left.key.localeCompare(right.key));
+  const markup = entries.length ? `<div class="workspace-results-list">${entries.slice(0, 18).map(({ key, label, state }) => {
     return `<button type="button" class="workspace-result source-result" data-source-result data-action="editor-source-choose" data-key="${escape(key)}"
       ${current === key ? 'aria-current="true"' : ""}>${uiIcon(current === key ? "check-circle-outline" : "pulse", current === key ? "✓" : "∿")}
-      <span><strong>${escape(label)}</strong><small>${escape(key)}</small></span><span class="source-result-value">${escape(value)}</span></button>`;
-  }).join("")}</div>${entries.length > 18 ? `<p class="muted workspace-more">${entries.length} ${tr("Treffer. Präzisiere deine Suche.")}</p>` : ""}`;
+      <span><strong>${escape(label)}</strong><small>${escape(key)}</small></span><span class="source-result-value">${escape(entityValue(state))}</span></button>`;
+  }).join("")}</div>` : "";
+  const feedback = !entries.length ? tr("Keine passenden Entitäten.") : entries.length > 18
+    ? `${entries.length} ${tr("Treffer. Präzisiere deine Suche.")}` : tr("{0} Treffer", entries.length);
+  return { markup, feedback };
 }
 
 let destinations;

@@ -4,6 +4,21 @@ Eigenständige Home-Assistant-Integration für einen Ulanzi TC002 mit AWTRIX NG.
 
 [English](../README.md) · [Entwicklung und Tests](../CONTRIBUTING.md)
 
+## Manuelle Installation
+
+1. Das Verzeichnis `custom_components/tc002_control_center` aus dem Archiv in das gleichnamige Verzeichnis der Home-Assistant-Konfiguration kopieren.
+2. Home Assistant neu starten. Die vorhandene MQTT-Integration und die Uhr müssen über das lokale Netz erreichbar sein.
+3. Unter **Einstellungen → Geräte & Dienste** den erkannten TC002 bestätigen oder **TC002 Control Center** als Integration hinzufügen. Bei manueller Einrichtung IP-Adresse oder Hostname und MQTT-Präfix der Uhr eingeben. Bei aktivem HTTP-Login auch die Zugangsdaten der Uhr angeben.
+4. Als Administrator **TC002 Control Center** in der Seitenleiste öffnen.
+
+## Die erste App
+
+Öffne **Übersicht & Apps**. Das Livebild und der App-Name zeigen, was gerade auf der Uhr läuft. Erstelle eine App aus einer Vorlage, wähle in der Entitätssuche einen Messwert und kontrolliere dessen Einheit auf der Pixelvorschau. Mit **Entwurf speichern** bleibt der Stand auch nach dem Schliessen des Panels erhalten.
+
+**Auf Uhr testen** zeigt das Layout fünf Sekunden lang. Mit **Veröffentlichen** nimmst du die App in die Rotation auf. Auf ihrer Kachel blendest du sie sofort aus oder legst Zeitfenster und Entitätsregeln fest. Manuell ausgeblendete Apps findest du unter der aktiven Rotation. Wenn du während der Arbeit an einer neuen App innerhalb des Panels den Bereich wechselst, bringt dich **Entwurf fortsetzen** zu deiner Bearbeitung zurück.
+
+Beim ersten Entwurf bietet ein Desktopbrowser am meisten Platz. Auf einem schmalen Bildschirm kannst du im Editor direkt zwischen Vorschau und Elementeigenschaften springen.
+
 ## Was im Paket steckt
 
 - Der Editor stellt Bausteine, Pixelanzeige und Eigenschaften nebeneinander dar. **Vorschau** zeigt die Anzeige ohne Raster und Auswahlrahmen. Exakte Position, Farbverlauf und Rendergrenzen lassen sich gezielt aufklappen.
@@ -12,7 +27,7 @@ Eigenständige Home-Assistant-Integration für einen Ulanzi TC002 mit AWTRIX NG.
 - **Schnellzugriff** öffnet mit **Ctrl+K** Bereiche, Apps und Vorlagen aus dem Panel. Eigene Suchfelder filtern App-Karten und die Vorlagengalerie.
 - Unter der Pixelvorschau steht das ausgewählte Element mit der beschrifteten Aktion **Duplizieren** und dem Kürzel **Ctrl+D**. Das Budget direkt darunter zählt Renderbereiche, Icons und Lauftexte inklusive zusätzlicher Hintergrundbereiche.
 - Die Displayseite zeigt den aktuellen Zustand und seine Steuerung. Gespeicherte Benachrichtigungen zeigen getrennt, ob Anzeige und Ton gerade bereit sind oder eine Einstellung die Ausgabe begrenzt.
-- **Sichtbarkeit** auf jeder App-Kachel bündelt Zeitfenster und Entitätsregeln. Eine App kann eingeblendet werden, wenn alle oder mindestens eine von bis zu sechs Bedingungen erfüllt sind, oder bei erfüllter Regel ausgeblendet werden. Bei einer App mit Entitätsregel bleiben der manuelle Schalter und das Wochenzeitfenster zusätzliche Voraussetzungen. Die Übersicht zeigt den Grund fürs Ausblenden. Die Regeln werden in Sicherungen übernommen und beim Wiederverbinden mit der Uhr neu ausgewertet.
+- Die Sichtbarkeitseinstellung jeder App-Kachel bündelt Zeitfenster und Entitätsregeln. Eine App kann eingeblendet werden, wenn alle oder mindestens eine von bis zu sechs Bedingungen erfüllt sind, oder bei erfüllter Regel ausgeblendet werden. Bei einer App mit Entitätsregel bleiben der manuelle Schalter und das Wochenzeitfenster zusätzliche Voraussetzungen. Die Übersicht zeigt den Grund fürs Ausblenden. Die Regeln werden in Sicherungen übernommen und beim Wiederverbinden mit der Uhr neu ausgewertet.
 - Text mit Entitätsbindung und Benachrichtigungen können die Entitätseinheit oder eine eigene Einheit verwenden. Das Leerzeichen zwischen Messwert und Einheit lässt sich separat einschalten.
 - **Textfarbe nach Messwert** interpoliert zwischen zwei oder drei Farbstützpunkten. Bei einem fehlenden oder nicht numerischen Messwert gilt die Grundfarbe. Eine passende Farbregel hat Vorrang.
 - App- und Element-Hintergründe können blinken, zwischen Farben wechseln oder einen Verlauf bewegen. **Regenbogen** hat vier Laufrichtungen. Die Animation ist unabhängig vom Vordergrund und läuft auf der Uhr.
@@ -71,18 +86,27 @@ Eigenständige Home-Assistant-Integration für einen Ulanzi TC002 mit AWTRIX NG.
 
 ## Voraussetzungen und Hinweise zur Uhr
 
-- Die lokale Pilotversion 0.4.5 wurde mit Home Assistant Core 2026.11.2 und AWTRIX NG 1.2.3 geprüft. Version 0.5.0 wird für diese Ausgangsbasis vorbereitet. Die Einrichtung prüft Modell, Firmware und Layout-Unterstützung.
+- Die Mindestversionen sind Home Assistant Core 2026.11.2 und AWTRIX NG 1.2.3. Einrichtung, Adminzugriff und Rücksicherung von 0.5.1 wurden mit Core 2026.11.2 und einer simulierten Uhr geprüft. Der Hardwarepilot läuft auf Core 2026.11.3. Die Einrichtung prüft Modell, Firmware und Layout-Unterstützung.
 - MQTT übernimmt in diesem Stand Erkennung und Gerätezustand. Die Schreibvorgänge für Veröffentlichung, Uhrtest und Löschen gehen über die lokale AWTRIX-HTTP-API, damit jede Änderung eine eindeutige Antwort erhält. Der Installationsdialog braucht deshalb den MQTT-Präfix und die lokale Geräteadresse.
 - Vorschau und Uhr unterstützen zwölf native Schriften, inklusive der kräftigeren Matrix-Chunky-Varianten. Die Vorschau nutzt die Original-Glyphen und Textmetriken aus AWTRIX NG 1.2.3. Die Fontdaten stehen unter SIL Open Font License 1.1. Die Lizenzhinweise liegen in `frontend/preview-fonts-license.txt`. `tools/generate-preview-fonts.py` erzeugt die Daten aus dem offiziellen Quellarchiv der Firmware.
 - Ein Uhrtest verwendet eine kurze native Benachrichtigung. Bei einer bereits laufenden Meldung hängt die Uhr den Test an ihre Warteschlange.
 - Matrix Chunky 8×6 liefert die Grundglyphen des grossen nativen Zifferblatts ohne Sekunden. Die Firmware streckt dessen Ziffern zusätzlich. Die anderen Zifferblätter und das grosse Zifferblatt mit Sekunden verwenden kleine Glyphen.
 
-## Manuelle Installation
+## Sicherung und Wiederherstellung
 
-1. Das Verzeichnis `custom_components/tc002_control_center` aus dem Archiv in das gleichnamige Verzeichnis der Home-Assistant-Konfiguration kopieren.
-2. Home Assistant neu starten. Die vorhandene MQTT-Integration und die Uhr müssen über das lokale Netz erreichbar sein.
-3. Unter **Einstellungen → Geräte & Dienste** den erkannten TC002 bestätigen oder **TC002 Control Center** als Integration hinzufügen. Bei manueller Einrichtung IP-Adresse oder Hostname und MQTT-Präfix der Uhr eingeben. Bei aktivem HTTP-Login auch die Zugangsdaten der Uhr angeben.
-4. Als Administrator **TC002 Control Center** in der Seitenleiste öffnen.
+Unter **Sicherung** wählst du, ob du die aktuellen Werte der Uhr mitnehmen möchtest. Bei ausgeschalteter oder unerreichbarer Uhr kannst du weiterhin die in Home Assistant gespeicherten Apps, Vorlagen, Icons, Regeln und Einstellungen exportieren. Der Dialog zeigt an, ob die Uhrendaten in der Datei enthalten sind.
+
+Mit erreichbarer Uhr umfasst eine vollständige Sicherung auch Rotation, native Einstellungen und den Zustand manuell gesteuerter Indikatoren samt Farbe und Effekt. Bei automatisch gesteuerten Indikatoren gilt die gesicherte Regel. Beim Wiederherstellen der gespeicherten Farbe einer ausgeschalteten LED kann diese kurz aufleuchten.
+
+Für die Wiederherstellung muss die Uhr erreichbar sein. Die Vorschau zeigt Umfang und Entitätszuordnung. Nach Bestätigung gleicht die Integration veröffentlichte Apps mit der Uhr ab. Bei einer reinen HA-Sicherung überspringt sie die nativen Einstellungen und die Rotationsreihenfolge. Übernommene Zeitpläne und Regeln können die Uhr anschliessend wieder steuern. Bei einer Unterbrechung kannst du fortsetzen oder den Rückkehrpunkt wählen. Sicherungen aus 0.5.0 lassen sich weiterhin einlesen.
+
+**Ohne Entitäts-IDs** entfernt die ursprünglichen Zuordnungen. Namen, Freitexte und Bildinhalte sind vor dem Teilen weiterhin zu prüfen. Die Online-Iconsuche übermittelt den ausdrücklich eingegebenen Suchbegriff und angeforderte Icon-Kennungen an Iconify. Häufige deutsche Begriffe werden dafür lokal übersetzt. Sprachausgabe nutzt die installierte Stimme der Uhr, wenn die Firmware diese Funktion meldet. [AWTRIX NG Audio](https://github.com/Blueforcer/awtrix-ng/blob/main/docs/reference/http.md#post-apiv1audioplay)
+
+## Zeitumstellung und Gerätebedienung
+
+Wochenpläne verwenden die Zeitzone von Home Assistant. Im Frühjahr wird ein Zeitpunkt in der übersprungenen Stunde auf die erste gültige Minute verschoben. Ein Fenster von 02:30 bis 03:15 läuft in Zürich dann von 03:00 bis 03:15. Ein vollständig übersprungenes Fenster entfällt in dieser Woche. Bei der Herbstumstellung gilt für einen doppelt vorkommenden Start die erste Uhrzeit, für das Fensterende die zweite.
+
+Vor dem Entfernen kannst du unter **Tasten & Drehknopf** die Firmware-Bedienung aktivieren. Beim Entfernen gibt die Integration eine von ihr gesetzte und vermerkte Tastensperre automatisch frei. Bei einer früheren, unzugeordneten Sperre oder nach dem Entfernen bei unerreichbarer Uhr kannst du im AWTRIX-Webinterface unter **Display → App rotation** die Option **Block buttons** ausschalten. [Bedienung in AWTRIX NG](https://blueforcer.github.io/awtrix-ng/tc002/guides/pushed-apps/#lock-the-buttons)
 
 ## Abnahme auf dem TC002
 

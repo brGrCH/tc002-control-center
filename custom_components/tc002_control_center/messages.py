@@ -429,4 +429,8 @@ ENGLISH = {
     "{label} «{value}» ist mehrdeutig. Verwende die Automations-ID aus der Kontrollzentrale.": "{label} “{value}” is ambiguous. Use the automation ID shown in Control Center.",
     "{label} «{value}» wurde nicht gefunden.": "{label} “{value}” was not found.",
     "Übernommen werden bis zu 16 Elemente.": "Up to 16 elements can be imported.",
+    "Die Sicherung enthält einen ungültigen manuellen Indikatorzustand.": "The backup contains an invalid manual indicator state.",
+    "Die Uhr hat die Löschung der App nicht bestätigt.": "The clock did not confirm that the app was deleted.",
+    "Die Uhr meldet für diese App keine eindeutige Herkunft.": "The clock did not report a known source for this app.",
+    "Diese App-ID ist bereits durch eine andere App auf der Uhr belegt.": "Another app on the clock already uses this app ID.",
 }
