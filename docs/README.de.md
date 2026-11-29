@@ -4,6 +4,10 @@ Eigenständige Home-Assistant-Integration für einen Ulanzi TC002 mit AWTRIX NG.
 
 [English](../README.md) · [Entwicklung und Tests](../CONTRIBUTING.md)
 
+![Übersicht mit CO₂-Livebild und App-Kacheln für Luftqualität, Raumklima und Solarleistung](images/overview-de.png)
+
+Die Screenshots zeigen Beispieldaten. Auf jeder App-Kachel siehst du das Layout und erreichst Anzeigedauer, Sichtbarkeit und Zeitplan.
+
 ## Manuelle Installation
 
 1. Das Verzeichnis `custom_components/tc002_control_center` aus dem Archiv in das gleichnamige Verzeichnis der Home-Assistant-Konfiguration kopieren.
@@ -18,6 +22,10 @@ Eigenständige Home-Assistant-Integration für einen Ulanzi TC002 mit AWTRIX NG.
 **Auf Uhr testen** zeigt das Layout fünf Sekunden lang. Mit **Veröffentlichen** nimmst du die App in die Rotation auf. Auf ihrer Kachel blendest du sie sofort aus oder legst Zeitfenster und Entitätsregeln fest. Manuell ausgeblendete Apps findest du unter der aktiven Rotation. Wenn du während der Arbeit an einer neuen App innerhalb des Panels den Bereich wechselst, bringt dich **Entwurf fortsetzen** zu deiner Bearbeitung zurück.
 
 Beim ersten Entwurf bietet ein Desktopbrowser am meisten Platz. Auf einem schmalen Bildschirm kannst du im Editor direkt zwischen Vorschau und Elementeigenschaften springen.
+
+![Pixeleditor mit ausgewähltem CO₂-Wert, seinen Ebenen links und den Einstellungen für Entität und Einheit rechts](images/editor-de.png)
+
+Im Beispiel folgen die Zahl und der Balken demselben CO₂-Sensor. Wähle die Zahl, um Einheit oder Schrift zu ändern. Wähle den Balken, um Wertebereich und Farben anzupassen.
 
 ## Was im Paket steckt
 

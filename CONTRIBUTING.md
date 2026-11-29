@@ -30,7 +30,9 @@ Run `python tools/generate-preview-fonts.py /path/to/awtrix-ng-v1.2.3-source.zip
 
 ## Preparing a public release
 
-1. Confirm the license and release version. The integration manifest names `@brGrCH` as maintainer and points to the planned repository `brGrCH/tc002-control-center`.
-2. Run `python tests/repository_checks.py --release`. This verifies that the manifest points to a GitHub repository and its issue tracker, and that maintainer handles are set.
-3. Run the GitHub validation jobs on the public repository. Use an actual Home Assistant installation with the documented minimum version to check a fresh setup and an update from 0.4.5 with retained data. Repeat the device checks on the physical TC002.
-4. Create the GitHub release using the same version as the integration manifest. Keep the release notes user-facing and test **Add from link** in the Home Assistant Marketplace before applying for the catalog. [Marketplace publishing guide](https://contributors.home-assistant.io/marketplace/guides/catalog/)
+Develop and commit locally. As user-visible changes accumulate, record them under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). A milestone is ready for review when the changes work together and the relevant tests pass.
+
+1. Prepare the candidate locally. Agree on a version, collect its changelog entries and record the commit, test results, known limitations and any action an existing user must take. Run `python tests/repository_checks.py --release`. Exercise fresh setup on the minimum supported Home Assistant version and upgrades from the previous supported release with saved apps, rules and settings. Repeat the affected device checks on the TC002.
+2. Send the candidate and the exact proposed release notes to brGr.ch for approval. A push makes the selected code, files and commit history visible in the public repository. A GitHub Release publishes a tagged version and its release notes. The maintainer can approve a push alone or approve the push and release together subject to passing CI.
+3. For the first approved push, create or use `brGrCH/tc002-control-center`. When creating an empty repository, leave GitHub's README, license and gitignore templates unchecked. The local repository supplies them. Connect the remote, push the approved history and check the GitHub validation jobs.
+4. On release approval and passing checks, tag the reviewed commit with the integration manifest's version and publish the approved notes. Catalog submission has its own approval. Before the first submission, test **Add from link** in the Home Assistant Marketplace. [Marketplace publishing guide](https://contributors.home-assistant.io/marketplace/guides/catalog/)

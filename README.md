@@ -10,6 +10,10 @@ Design and manage AWTRIX NG apps for an Ulanzi TC002 from the Home Assistant sid
 - Configure the three indicator lights and assign actions to the buttons and rotary knob.
 - Back up the Control Center configuration and share layouts with or without entity IDs.
 
+![Overview with a live CO₂ reading and app tiles for air quality, room climate and solar power](docs/images/overview-en.png)
+
+The screenshots use sample entities. Each tile shows its app's layout and gives you access to its duration, visibility and schedule.
+
 ## Requirements
 
 - One Ulanzi TC002 running AWTRIX NG **1.2.3 or newer**. The setup wizard checks the model, firmware and required device capabilities.
@@ -32,6 +36,10 @@ For an existing installation, keep the integration entry and update its files in
 2. Create an app from a template, select a Home Assistant entity and check its current reading on the pixel canvas. Use **Save draft** to keep your work.
 3. Test the layout on the clock for five seconds. Choose **Publish** when it is ready to join the rotation.
 4. On the app tile you can hide it immediately or set the days, times and conditions that control its visibility. Apps hidden manually appear below the rotation.
+
+![Pixel editor with the CO₂ value selected, its layers on the left and its entity and unit settings on the right](docs/images/editor-en.png)
+
+In this layout the number and the bar follow the same CO₂ sensor. Select the number to change its unit or font. Select the bar to change its range and colours.
 
 Desktop browsers offer the most room for the pixel editor. The compact layout also provides access to the preview and element properties. A Chromium-based browser supports the project's automated UI tests. Animated GIF import depends on the browser's image decoder.
 
