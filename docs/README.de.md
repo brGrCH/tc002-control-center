@@ -49,3 +49,7 @@ Bei einem Update ersetzt du die Integrationsdateien im selben Ordner und behält
 Entitätswerte, Vorschauen und die Offline-Iconsuche bleiben lokal. Bei der Online-Iconsuche gehen Suchbegriffe und angeforderte Icon-IDs an Iconify. Geteilte Layouts lassen sich ohne Entitäts-IDs exportieren. Namen, Texte und Bildinhalte bleiben enthalten. [Iconify-Such-API](https://iconify.design/docs/api/search.html)
 
 Die Bedienungsanleitung erklärt Zeitpläne, Benachrichtigungstöne, Sicherung, Wiederherstellung und Fehlerdiagnose. Für den Projektcode gilt die MIT-Lizenz. Für mitgelieferte Schriften und Icon-Quellen gelten eigene Hinweise. [Bedienungsanleitung](guide.de.md) · [Entwicklung und Tests](../CONTRIBUTING.md) · [MIT-Lizenz](../LICENSE) · [Drittanbieter-Hinweise](THIRD_PARTY_NOTICES.md)
+
+## Wie das Projekt entstanden ist
+
+Ich bin brGr.ch, Autor und Maintainer von TC002 Control Center. Das Projekt ist durch Vibe Coding mit OpenAI Codex entstanden. Ich habe die Funktionen gestaltet und auf meiner Uhr getestet. Codex hat mir beim Schreiben des Codes, der Tests und der Dokumentation geholfen.

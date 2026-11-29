@@ -49,3 +49,7 @@ For an update, replace the integration files in the same folder and keep the exi
 Entity values, previews and offline icon searches stay local. An online icon search sends the search terms and requested icon IDs to Iconify. Shared layouts can omit entity IDs, but still include names, text and artwork. [Iconify search API](https://iconify.design/docs/api/search.html)
 
 The user guide covers schedules, notification sounds, backup and recovery, and troubleshooting. Project code is licensed under MIT. Separate notices apply to the bundled fonts and icon sources. [User guide](docs/guide.md) · [Development and testing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Third-party notices](docs/THIRD_PARTY_NOTICES.md)
+
+## How this project was built
+
+I’m brGr.ch, the author and maintainer of TC002 Control Center. I built it through vibe coding with OpenAI Codex. I designed the features and tested them on my clock, and Codex helped write the code, tests and documentation.
