@@ -9,7 +9,7 @@ Gestalte aus deinen Home-Assistant-Messwerten Pixel-Apps für den Ulanzi TC002 m
   <img src="images/templates-de.gif" alt="Drei Anzeigen mit 52 × 16 Pixeln zeigen den farbigen CO₂-Verlauf, Temperatur und Luftfeuchte mit eigenen Balken sowie ein Akku-Icon, das sich beim Laden füllt.">
 </picture>
 
-Drei mitgelieferte Vorlagen, im Pixel-Editor mit Beispielwerten gerendert.
+Drei der 40 mitgelieferten Vorlagen, hier mit Beispielwerten im Pixelraster des TC002 (52 × 16 Pixel).
 
 ## Funktionen im Überblick
 

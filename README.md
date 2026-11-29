@@ -9,7 +9,7 @@ Turn Home Assistant readings into pixel apps for your Ulanzi TC002 running AWTRI
   <img src="docs/images/templates-en.gif" alt="Three 52 × 16 displays show a colour-coded CO₂ history, temperature and humidity with separate bars, and a battery icon filling up as it charges.">
 </picture>
 
-Three built-in templates, rendered by the pixel editor with example sensor readings.
+Three of the 40 built-in templates, shown with example sensor readings on the TC002’s 52 × 16 pixel grid.
 
 ## Highlights
 
