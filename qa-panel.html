@@ -559,6 +559,24 @@ try {
       find('#warning-form').textContent.includes('When to play?') === false, 'notification headings or sound controls were not localized');
     click('controls');
     assert(find('#content').textContent.includes('Recent inputs'), 'clock inputs were not localized');
+    const realNow = Date.now;
+    let now = realNow();
+    const kitchenTimer = panel.data.kitchen_timer;
+    try {
+      Date.now = () => now;
+      panel.data.kitchen_timer = {seconds: 300, until: now / 1000 + 125};
+      panel.renderControls();
+      const countdown = find('#kitchen-countdown');
+      assert(countdown.textContent === '02:05' && countdown.getAttribute('aria-label') === 'Time remaining',
+        'running timer did not show a localized countdown');
+      now += 1000;
+      panel.paint();
+      assert(countdown.textContent === '02:04', 'countdown did not advance between Home Assistant updates');
+    } finally {
+      Date.now = realNow;
+      panel.data.kitchen_timer = kitchenTimer;
+      panel.renderControls();
+    }
     click('diagnostics');
     assert(find('#diagnostics-history').getAttribute('aria-label') === 'Diagnostic history', 'diagnostics were not localized');
     click('backup');

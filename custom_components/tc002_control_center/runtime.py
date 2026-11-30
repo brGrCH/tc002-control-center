@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+from math import ceil
 from time import monotonic
 from uuid import uuid4
 
@@ -29,6 +30,7 @@ from .inputs import ENTITY_ACTIONS, INPUT_SIGNAL, ROTARY_MODES, STEP_AXES, TURN_
 from .icon_pixels import MAX_LIBRARY_ICONS, normalize_bitmap
 from .app_data import AppData, supports as supports_app_data
 from .inputs import normalize_profiles
+from .localization import localize
 from .model import ENTITY_ID, HEIGHT, WIDTH, InvalidLayout, TEST_SECONDS, apply_palette, build_payload, compare_condition, entity_ids, normalize_document, normalize_palettes
 from .rotation import TIMING_FIELDS, InvalidRotation, app_row, display_app, reorder_payload, rotation_rows, timing_patch
 from .schedule import (
@@ -46,6 +48,22 @@ from .warnings import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+MAX_TIMER_MINUTES = 120
+TIMER_INPUT_INTERVAL = 0.075
+TIMER_EDIT_SECONDS = 4
+TIMER_VIEW_LEASE_MS = 6000
+
+
+def _timer_layout(label):
+    """Keep the timer on the native pixel grid regardless of the firmware font setting."""
+    return {
+        "version": 1, "backgroundColor": "#000000", "regions": [
+            {"id": "heading", "box": [2, 1, 48, 6], "text": "Timer", "color": "#C4D4E5",
+             "font": "matrix-light6", "align": "center", "scroll": "static", "textCase": "asTyped"},
+            {"id": "reading", "box": [2, 8, 48, 7], "text": label, "color": "#FFFFFF",
+             "font": "matrix-chunky6x", "align": "center", "scroll": "static", "textCase": "asTyped"},
+        ],
+    }
 
 
 class RevisionConflict(ValueError):
@@ -94,6 +112,11 @@ class ClockRuntime:
         self._timed = {}
         self._resume_retired_pause = False
         self._timed_cancel = None
+        self._timer_feedback = None
+        self._timer_view_changed = asyncio.Event()
+        self._timer_view_job = None
+        self._timer_app = None
+        self._timer_return_app = None
         self.entity_listing_changed = None
         self._input_decoder = InputDecoder()
         self._input_recent = deque(maxlen=8)
@@ -172,6 +195,8 @@ class ClockRuntime:
         self._unsubscribers.append(async_track_time_interval(self.hass, self._warning_tick, timedelta(seconds=1)))
         self._unsubscribers.append(async_track_time_interval(self.hass, self._page_tick, timedelta(seconds=1)))
         self._schedule_timed_control()
+        if self._timed.get("timer_until") is not None:
+            self._wake_timer_view()
         self._tick(None)
 
     async def async_stop(self) -> None:
@@ -187,7 +212,8 @@ class ClockRuntime:
             self._timer()
         if self._power_timer:
             self._power_timer()
-        tasks = [task for task in (self._refresh_task, self._warning_task, self._input_job) if task and not task.done()]
+        tasks = [task for task in (self._refresh_task, self._warning_task, self._input_job, self._timer_view_job)
+                 if task and not task.done()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -255,7 +281,8 @@ class ClockRuntime:
         if gesture in ("clockwise", "counterclockwise") and binding["action"] in TURN_ACTIONS and self._input_queue:
             last_gesture, last_binding, last_row = self._input_queue[-1]
             if last_gesture == gesture and last_binding == binding:
-                last_row["command_steps"] = min(100, last_row.get("command_steps", last_row["steps"]) + steps)
+                maximum = MAX_TIMER_MINUTES if binding["action"] in ("timer_longer", "timer_shorter") else 100
+                last_row["command_steps"] = min(maximum, last_row.get("command_steps", last_row["steps"]) + steps)
                 result["status"] = "merged"
                 return
         if len(self._input_queue) >= self._input_queue.maxlen:
@@ -272,6 +299,8 @@ class ClockRuntime:
     def _clear_pending_inputs(self) -> None:
         self._rotary_mode = 0
         self._rotary_until = 0
+        self._timer_feedback = None
+        self._timer_view_changed.set()
         while self._input_queue:
             _, _, row = self._input_queue.popleft()
             row["status"] = "skipped"
@@ -684,7 +713,7 @@ class ClockRuntime:
         if not isinstance(apps, list) or any(not isinstance(app, dict) or not isinstance(app.get("name"), str)
                                              for app in apps):
             raise AwtrixError("protocol", "Die Uhr hat keine gültige App-Liste gesendet.")
-        self.inventory = apps
+        self.inventory = [app for app in apps if app["name"] != self._timer_app]
 
     def _pushed_app_present(self, key) -> bool:
         present = False
@@ -1274,6 +1303,7 @@ class ClockRuntime:
             "profiles": {"inputs": list(self.profiles["inputs"]), "active_inputs": self.profiles["active_inputs"]},
             "palettes": self.palettes,
             "kitchen_timer": {"seconds": self._timed.get("timer_seconds", 300), "until": self._timed.get("timer_until")},
+            "timer_view_app": self._timer_app,
             "display": {"power": self.device.get("matrixPower"), "brightness": from_device(self._settings.get("brightness")),
                         "source": source, "automation": automation,
                         "motion_deadline": motion_deadline.isoformat() if motion_deadline else None,
@@ -1457,31 +1487,127 @@ class ClockRuntime:
         if (deadline := self._timed.get("timer_until")) is not None and deadline <= now:
             if self._showing_warning and monotonic() < self._warning_until:
                 return
+            language = getattr(getattr(self.hass, "config", None), "language", "en")
             await self.client.request("POST", "notifications", {
-                "name": "tc002-timer", "text": localize("Timer abgelaufen", getattr(getattr(self.hass, "config", None), "language", "en")),
+                "name": "tc002-timer", "layout": _timer_layout(localize("Fertig", language)),
                 "durationMs": 5000, "stack": True,
             })
             await self._save_timed(timer_until=None)
+            self._timer_view_changed.set()
+
+    async def _show_timer_app(self, label) -> None:
+        await self._read_clock()
+        if self.device.get("matrixPower") is False:
+            return
+        current = self.device.get("currentApp")
+        if self._timer_app is None:
+            await self._read_inventory()
+            names = self.records.keys() | {row["name"] for row in self.inventory}
+            key = f"tc002-timer-{uuid4().hex[:12]}"
+            while key in names:
+                key = f"tc002-timer-{uuid4().hex[:12]}"
+            self._timer_app, self._timer_return_app = key, current
+        # A pushed app updates in place. Its lease removes it if Home Assistant stops updating it.
+        await self.client.request("PUT", f"apps/pushed/{self._timer_app}", {
+            "layout": _timer_layout(label), "lifetimeMs": TIMER_VIEW_LEASE_MS, "lifetimeExpiry": "remove",
+            "durationMs": MAX_TIMER_MINUTES * 60 * 1000 + TIMER_VIEW_LEASE_MS,
+        })
+        if current != self._timer_app:
+            await self.client.request("PUT", "apps/active", {"name": self._timer_app, "fast": True})
+            self.device["currentApp"] = self._timer_app
+
+    async def _close_timer_app(self) -> None:
+        if self._timer_app is None:
+            return
+        await self._read_clock()
+        if (previous := self._timer_return_app) and self.device.get("currentApp") == self._timer_app:
+            try:
+                await self.client.request("PUT", "apps/active", {"name": previous, "fast": True})
+                self.device["currentApp"] = previous
+            except AwtrixError as err:
+                if err.status != 404:
+                    raise
+        try:
+            await self.client.request("DELETE", f"apps/{self._timer_app}")
+        except AwtrixError as err:
+            if err.status != 404:
+                raise
+        self._timer_app = self._timer_return_app = None
+
+    @callback
+    def _wake_timer_view(self) -> None:
+        self._timer_view_changed.set()
+        if not self._timer_view_job or self._timer_view_job.done():
+            self._timer_view_job = self.entry.async_create_background_task(
+                self.hass, self._run_timer_view(), f"{DOMAIN} kitchen timer display",
+            )
+
+    async def _run_timer_view(self) -> None:
+        await asyncio.sleep(TIMER_INPUT_INTERVAL)
+        while not self._stopped:
+            self._timer_view_changed.clear()
+            async with self._lock:
+                now = monotonic()
+                label, delay = None, 1.0
+                expired = False
+                if (deadline := self._timed.get("timer_until")) is not None:
+                    remaining = deadline - datetime.now(timezone.utc).timestamp()
+                    expired = remaining <= 0
+                    seconds = max(0, ceil(remaining))
+                    minutes, seconds_part = divmod(seconds, 60)
+                    label = f"{minutes:02d}:{seconds_part:02d}"
+                    if seconds > 0:
+                        delay = remaining - seconds + 1
+                elif self._timer_feedback and self._timer_feedback[1] > now:
+                    label, expires = self._timer_feedback
+                    delay = expires - now
+                try:
+                    if self.online is not False and not self.backup.pending:
+                        if label is None:
+                            await self._close_timer_app()
+                        else:
+                            await self._show_timer_app(label)
+                            if expired:
+                                await self._finish_timed_controls()
+                except AwtrixError as err:
+                    self.diagnostics.command_error("kitchen_timer", err)
+                    _LOGGER.debug("TC002 kitchen timer display failed: %s", err)
+                except OSError:
+                    _LOGGER.error("TC002 could not save the finished kitchen timer")
+                if label is None:
+                    self._timer_feedback = None
+                    return
+            try:
+                await asyncio.wait_for(self._timer_view_changed.wait(), max(0.05, delay - (monotonic() - now)))
+            except TimeoutError:
+                pass
+            else:
+                await asyncio.sleep(TIMER_INPUT_INTERVAL)
 
     async def async_kitchen_timer(self, action, steps=1) -> dict:
         async with self._lock:
             self._ensure_active()
-            await self._read_clock()
             seconds = self._timed.get("timer_seconds", 300)
             active = self._timed.get("timer_until") is not None
             if action == "timer_start_stop":
+                await self._read_clock()
                 await self._save_timed(timer_until=None if active else datetime.now(timezone.utc).timestamp() + seconds)
             elif not active and action in ("timer_longer", "timer_shorter"):
-                delta = min(120, steps) * 60 * (1 if action == "timer_longer" else -1)
-                seconds = min(7200, max(60, seconds + delta))
-                await self._save_timed(timer_seconds=seconds)
+                delta = min(MAX_TIMER_MINUTES, steps) * 60 * (1 if action == "timer_longer" else -1)
+                updated = min(MAX_TIMER_MINUTES * 60, max(60, seconds + delta))
+                if updated != seconds:
+                    await self._save_timed(timer_seconds=updated)
+                seconds = updated
             else:
                 return self.get_state()
-            if not self._showing_warning or monotonic() >= self._warning_until:
-                label = localize("Timer gestoppt", getattr(getattr(self.hass, "config", None), "language", "en")) if active else f"Timer {seconds // 60} min"
-                await self.client.request("POST", "notifications", {
-                    "name": "tc002-timer", "text": label, "durationMs": 1500, "stack": True,
-                })
+            if action != "timer_start_stop":
+                self._timer_feedback = (f"{seconds // 60} min", monotonic() + TIMER_EDIT_SECONDS)
+            elif active:
+                language = getattr(getattr(self.hass, "config", None), "language", "en")
+                self._timer_feedback = (localize("Stopp", language), monotonic() + 1.5)
+            else:
+                self._timer_feedback = None
+            self._wake_timer_view()
             return self.get_state()
 
     async def async_resume_rotation(self) -> dict:
@@ -2026,4 +2152,7 @@ class ClockRuntime:
 
     def _can_capture_app(self):
         return (not self._showing_warning and monotonic() >= self._test_allowed_after
+                and (not self._timer_app or self._timer_app not in (
+                    self.device.get("currentApp"), self._current_app(self._broker_connected()),
+                ))
                 and self.device.get("matrixPower") is not False)

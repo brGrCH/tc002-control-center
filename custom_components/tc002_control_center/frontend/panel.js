@@ -726,12 +726,14 @@ class TC002ControlCenterPanel extends HTMLElement {
     const timerSignature = JSON.stringify([timer, this.busy]);
     if (kitchen.dataset.signature !== timerSignature) {
       kitchen.dataset.signature = timerSignature;
-      kitchen.innerHTML = `<p>${timer.until ? tr("Endet um {0}", new Date(timer.until * 1000).toLocaleTimeString(uiLocale())) :
+      kitchen.innerHTML = `<p>${timer.until ? `<strong id="kitchen-countdown" aria-label="${tr("Restzeit")}" role="timer"></strong>
+        <span class="muted">${tr("Endet um {0}", new Date(timer.until * 1000).toLocaleTimeString(uiLocale()))}</span>` :
         tr("{0} min", Math.round(timer.seconds / 60))}</p><div class="section-buttons">
         <button data-action="kitchen-action" data-key="timer_shorter" ${timer.until ? "disabled" : ""}>−1 min</button>
         <button data-action="kitchen-action" data-key="timer_longer" ${timer.until ? "disabled" : ""}>+1 min</button>
         <button data-action="kitchen-action" data-key="timer_start_stop">${tr(timer.until ? "Stoppen" : "Starten")}</button></div>`;
     }
+    this.paintKitchenTimer();
     const present = new Map(this.data.inventory.filter((row) => row.editable && row.present !== false).map((row) => [row.name, row]));
     const apps = this.planApps().filter(([key]) => present.has(key))
       .map(([key, title]) => [key, present.get(key).inLoop ? title : tr("{0} · aktuell ausgeblendet", title)]);
@@ -974,6 +976,7 @@ class TC002ControlCenterPanel extends HTMLElement {
   }
 
   appName(key) {
+    if (key && key === this.data.timer_view_app) return tr("Küchentimer");
     if (!key) return "";
     return this.data.apps[key]?.published?.name || this.data.warnings?.[key]?.layout.name ||
       this.data.inventory.find((app) => app.name === key)?.title || key;
@@ -2631,7 +2634,17 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
   }
 
+  paintKitchenTimer() {
+    const countdown = this.root.getElementById("kitchen-countdown");
+    const end = this.data.kitchen_timer?.until;
+    if (!countdown || !Number.isFinite(end)) return;
+    const seconds = Math.max(0, Math.ceil(end - Date.now() / 1000));
+    const remaining = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+    if (countdown.textContent !== remaining) countdown.textContent = remaining;
+  }
+
   paint() {
+    if (this.page === "controls") this.paintKitchenTimer();
     if (this.iconPicked?.frames && !document.hidden) this.paintIconSamples(performance.now() - this.iconPreviewStart);
     const imported = this.root.getElementById("layout-preview");
     if (imported && this.layoutShare?.prepared && this.root.getElementById("panel-dialog").open && !document.hidden) {

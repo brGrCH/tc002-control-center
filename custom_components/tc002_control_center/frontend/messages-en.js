@@ -74,6 +74,7 @@ export const english = {
   "Einheit automatisch umschalten (W/kW, Wh/kWh)": "Switch units automatically (W/kW, Wh/kWh)",
   "Einmal durchlaufen": "Scroll and restart",
   "Endet um {0}": "Ends at {0}",
+  "Restzeit": "Time remaining",
   "Farbe der zweiten Datenreihe": "Second series colour",
   "Farbe nach Messwert": "Colour by value",
   "Farbstil": "Colour style",

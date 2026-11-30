@@ -1118,6 +1118,124 @@ async def test_inputs():
     assert clock.settings['blockNavigation'] is True
 
 
+async def test_kitchen_timer_feedback():
+    from tc002_control_center.raster_fonts import text_size
+
+    class TimerClock(Clock):
+        def __init__(self):
+            super().__init__()
+            self.notifications.append({"name": "external-alert"})
+            self.current = "Time"
+            self.selections = []
+            self.readings = []
+
+        async def request(self, method, path, payload=None):
+            if (method, path) == ("PUT", "apps/active"):
+                self.requests.append((method, path))
+                assert payload["fast"] is True
+                assert payload["name"] == "Time" or payload["name"] in self.apps
+                self.current = payload["name"]
+                self.selections.append(self.current)
+                return {"ok": True}
+            response = await super().request(method, path, payload)
+            if (method, path) == ("GET", "device"):
+                return response | {"currentApp": self.current, "matrixPower": True}
+            if (method, path) == ("GET", "apps"):
+                return response + [{"name": "Time", "origin": "builtin", "present": True, "inLoop": True}]
+            if method == "PUT" and path.startswith("apps/pushed/"):
+                assert payload["lifetimeExpiry"] == "remove"
+                assert 1000 < payload["lifetimeMs"] < payload["durationMs"]
+                self.readings.append((path.rsplit("/", 1)[-1], label(payload)))
+            return response
+
+    clock = TimerClock()
+    hass = SimpleNamespace(states={}, input_events=[], config=SimpleNamespace(language="de"))
+    entry = SimpleNamespace(entry_id="kitchen-timer", data={"uid": clock.uid},
+                            async_create_background_task=lambda _hass, coro, _name: asyncio.create_task(coro))
+    app = runtime.ClockRuntime(hass, entry, clock)
+    app.input_bindings = {
+        "clockwise": {"action": "timer_longer", "target": ""},
+        "counterclockwise": {"action": "timer_shorter", "target": ""},
+    }
+
+    def turn(count):
+        app._knob_input(SimpleNamespace(retain=False, payload=f'{{"turn":{count}}}'))
+
+    def label(payload):
+        header, reading = payload["layout"]["regions"]
+        assert header["text"] == "Timer"
+        assert header["box"][1] + header["box"][3] < reading["box"][1]
+        assert reading["font"] == "matrix-chunky6x" and reading["scroll"] == "static"
+        width, height = text_size(reading["text"], reading["font"])
+        assert width <= reading["box"][2] and height <= 6
+        return reading["text"]
+
+    async def wait_reading(expected):
+        async with asyncio.timeout(3):
+            while not clock.readings or clock.readings[-1][1] != expected:
+                await asyncio.sleep(0.005)
+
+    for _ in range(20):
+        turn(1)
+    await app._input_job
+    assert app.get_state()["kitchen_timer"] == {"seconds": 25 * 60, "until": None}
+    assert Store.data["timed_controls"]["timer_seconds"] == 25 * 60
+    assert not clock.requests
+    await wait_reading("25 min")
+    timer_app = clock.readings[0][0]
+    assert clock.current == timer_app
+    assert app.get_state()["timer_view_app"] == timer_app
+    await app._read_inventory()
+    assert [row["name"] for row in app.inventory] == ["Time"]
+    assert not app._can_capture_app()
+
+    turn(100)
+    turn(-1)
+    turn(1)
+    await app._input_job
+    await wait_reading("120 min")
+    assert clock.readings == [(timer_app, "25 min"), (timer_app, "120 min")]
+    assert clock.selections == [timer_app]
+    assert all(method != "DELETE" for method, _ in clock.requests)
+    assert clock.notifications == [{"name": "external-alert"}]
+
+    with patch.object(runtime, "async_call_later", return_value=lambda: None):
+        await app.async_kitchen_timer("timer_start_stop")
+        assert app.get_state()["kitchen_timer"]["until"] is not None
+        await wait_reading("120:00")
+        turn(-15)
+        await app._input_job
+        assert app.get_state()["kitchen_timer"]["seconds"] == 120 * 60
+        await app.async_kitchen_timer("timer_start_stop")
+        await wait_reading("Stopp")
+        assert clock.selections == [timer_app]
+        assert all(method != "DELETE" for method, _ in clock.requests)
+        await app.async_kitchen_timer("timer_start_stop")
+        await app._save_timed(timer_until=datetime.now(timezone.utc).timestamp() + 1.7)
+        await wait_reading("00:02")
+        await wait_reading("00:01")
+        await asyncio.wait_for(app._timer_view_job, 3)
+    assert clock.readings[-1] == (timer_app, "00:00")
+    assert {key for key, _ in clock.readings} == {timer_app}
+    assert app.get_state()["kitchen_timer"]["until"] is None
+    assert Store.data["timed_controls"]["timer_until"] is None
+    assert [notice["name"] for notice in clock.notifications] == ["external-alert", "tc002-timer"]
+    assert clock.notifications[-1]["stack"] is True
+    assert label(clock.notifications[-1]) == "Fertig"
+    assert clock.selections == [timer_app, "Time"]
+    assert clock.current == "Time" and not clock.apps
+    assert clock.requests[-2:] == [("PUT", "apps/active"), ("DELETE", f"apps/{timer_app}")]
+
+    with patch.object(runtime, "TIMER_EDIT_SECONDS", 0.3):
+        turn(-1)
+        await app._input_job
+        await wait_reading("119 min")
+        await asyncio.wait_for(app._timer_view_job, 3)
+    assert clock.current == "Time" and not clock.apps
+    await app.async_stop()
+    print("PASS stable kitchen timer adjustment, live countdown, alert priority and return to rotation")
+
+
 async def test_diagnostics_recovery():
     diagnostics_module = import_module('tc002_control_center.diagnose')
 
@@ -2643,6 +2761,7 @@ if __name__ == '__main__':
     asyncio.run(test_notification_editor())
     asyncio.run(test_motion_power())
     asyncio.run(test_inputs())
+    asyncio.run(test_kitchen_timer_feedback())
     asyncio.run(test_diagnostics_recovery())
     asyncio.run(test_layout_files(test_model()))
     asyncio.run(test_full_backup(test_model()))

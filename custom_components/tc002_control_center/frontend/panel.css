@@ -866,3 +866,4 @@ input[type="checkbox"]{accent-color:var(--accent)}
   .alert-live:not(.alert-quiet){grid-template-columns:36px minmax(0,1fr)}
   .alert-live:not(.alert-quiet)>:nth-child(n+3){grid-column:2}
 }
+#kitchen-countdown{font-size:1.25em;font-variant-numeric:tabular-nums;margin-inline-end:8px}

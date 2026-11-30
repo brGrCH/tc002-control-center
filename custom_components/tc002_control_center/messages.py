@@ -18,6 +18,8 @@ ENGLISH = {
     "Rotation aktiv": "Rotation active",
     "Timer abgelaufen": "Timer finished",
     "Timer gestoppt": "Timer stopped",
+    "Fertig": "Done",
+    "Stopp": "Stopped",
     "Die Profile sind ungültig.": "The profiles are invalid.",
     "Eine gespeicherte Rotation ist ungültig.": "A saved rotation is invalid.",
     "Speichere bis zu 24 Farbstile.": "Save up to 24 colour styles.",

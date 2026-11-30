@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.6
+
+- **Kitchen timer.** Turning the dial updates the duration in a compact timer view without switching back to the rotating apps. After you start the timer, the clock and Home Assistant panel show the live countdown in minutes and seconds. The clock returns to its apps after you stop the timer or it finishes.
+
+Install the update and restart Home Assistant. Keep your existing configuration entry.
+
 ## 0.6.4
 
 - **Template library.** Start with 43 bundled layouts, including room climate with separate temperature and humidity gauges, indoor air and ventilation, solar surplus and soil moisture. Preview each page and check the selected entities before opening an editable draft. Ready-made apps include hourly weather, now playing and next waste collection.
