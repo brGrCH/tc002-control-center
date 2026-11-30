@@ -4,9 +4,9 @@
 <script type="module">
 import './custom_components/tc002_control_center/frontend/panel.js';
 import { emptyPlan } from './custom_components/tc002_control_center/frontend/display-panel.js';
-import { drawDraft, formatEntityNumber, formatReadingText } from './custom_components/tc002_control_center/frontend/pixels.js';
+import { drawDraft, fitText, formatEntityNumber, formatReadingText } from './custom_components/tc002_control_center/frontend/pixels.js';
 import { offlineIcons, rasterizeGif } from './custom_components/tc002_control_center/frontend/icons-panel.js';
-import { homeColorArt, homeIconCategories } from './custom_components/tc002_control_center/frontend/home-icon-art.js';
+import { homeIconCategories } from './custom_components/tc002_control_center/frontend/offline-icons.js';
 const panel = document.querySelector('tc002-control-center-panel');
 const root = panel.shadowRoot;
 const apps = {};
@@ -29,15 +29,20 @@ let warningRecords = {}, warningRevision = 0, warningStates = {}, warningDeliver
 const controlsState = {bindings:{},revision:0,blocked:false,recent:[]};
 const backupState = {pending:false,previous:false};
 const backupFile = {format:'tc002-control-center-backup',version:1,created:'2026-11-26T14:00:00Z',config:{},references:[]};
-const layoutTemplates = {'qa-template':{name:'Messwert-Vorlage',builtin:true},
+const layoutTemplates = {'qa-template':{name:'Messwert-Vorlage',builtin:false},
   'qa-design':{name:'Farbwert',builtin:true,designed:true,description:'CO₂-Farbskala'},
   'qa-pair':{name:'Messwertpaar',builtin:true,designed:true,value_count:2},
-  'qa-trio':{name:'Messwerttrio',builtin:true,designed:true,value_count:3}};
+  'qa-trio':{name:'Messwerttrio',builtin:true,designed:true,value_count:3},
+  'now-playing':{name:'Aktueller Titel',builtin:true,category:'ready'}};
 const savedIcons = {};
 const layoutFile = {format:'tc002-layout', version:1, kind:'template',
   document:{name:'Importierter Messwert',duration:0,background:'#111111',regions:[
     {id:'reading',box:[0,0,52,16],type:'text',font:'matrix-light6',color:'#FFFFFF',text:'',show_unit:true,entity:''}]},
   bindings:[{regions:['reading'],source:'',unit:'ppm',device_class:'carbon_dioxide'}]};
+const playerFile = { ...layoutFile, document: { ...layoutFile.document, name:'Aktueller Titel',
+  regions:[{...layoutFile.document.regions[0], attribute:'media_title', scroll:true}] },
+  bindings:[{regions:['reading'],source:'',unit:'',device_class:'',domain:'media_player',label:'Mediaplayer'}] };
+const playerExamples = [{state:'playing',attributes:{media_title:'NACHTZUG'}}];
 const designFile = structuredClone(layoutFile);
 const designExamples = [{state:'400'}];
 designFile.document.name = 'Farbwert';
@@ -50,7 +55,8 @@ const diagnoseState = {connections:{broker:'offline',clock_mqtt:'unknown',http:'
   last_check:'2026-11-26T14:00:00Z',last_sync:null,last_rejection:null,history:[]};
 const colorPalette = {background:[{name:'Schwarz',color:'#000000'},{name:'Petrol',color:'#226877'}],
   accent:[{name:'Orange',color:'#FFAA42'},{name:'Türkis',color:'#4AEEE5'}]};
-const device = () => ({apps:structuredClone(apps),apps_version:'fixture-version',preview_device:'fixture-clock-ui',online:true,firmware:'1.2.3',mqtt:'connected',active,battery:78,charging:false,
+const palettes = {};
+const device = () => ({palettes:structuredClone(palettes),apps:structuredClone(apps),apps_version:'fixture-version',preview_device:'fixture-clock-ui',online:true,firmware:'1.2.3',mqtt:'connected',active,battery:78,charging:false,
   inventory:structuredClone(inventory),rotation:structuredClone(rotation),display:structuredClone(display),plan:structuredClone(plan),plan_revision:planRevision,
   indicators:structuredClone(indicators),indicator_matches:plan.indicators?.['2']?.enabled ? {'2':2} : {},
   warnings:structuredClone(warningRecords),warning_revision:warningRevision,warning_states:structuredClone(warningStates),
@@ -64,6 +70,7 @@ const states = {'sensor.living_room_co2': {entity_id:'sensor.living_room_co2',st
 const languageCase = new URL(location.href).searchParams.get('language');
 const featureCase = new URL(location.href).searchParams.has('features');
 const reviewCase = new URL(location.href).searchParams.get('review');
+const roadmapCase = new URL(location.href).searchParams.has('roadmap');
 panel.hass = {states, language:languageCase || 'de-CH', async callWS(message) {
   const fields = structuredClone(message);
   calls.push(fields);
@@ -73,14 +80,18 @@ panel.hass = {states, language:languageCase || 'de-CH', async callWS(message) {
     case 'screen': return {width:52,height:16,app_preview:screenMode==='regular',transitioning:screenMode==='switch',
       active:Object.keys(apps)[0] || 'Date',pixels:screenMode==='invalid' ? [false] : Array.from({length:832},(_,i)=>i%53===0?0x67d9e8:0x030608)};
     case 'test': return {};
+    case 'palette_save':
+      if (Object.keys(fields.palette).length) palettes[fields.key] = fields.palette;
+      else delete palettes[fields.key];
+      return device();
     case 'app_config_read': return structuredClone(clockConfig);
     case 'app_config_save':
       for (const field of clockConfig.fields) {
         if (field.key in fields.app_config) field.value = fields.app_config[field.key];
       }
       return structuredClone(clockConfig);
-    case 'chart_preview': return Object.fromEntries(fields.queries.map(({entity, window}) => [
-      entity + '/' + window,
+    case 'chart_preview': return Object.fromEntries(fields.queries.map(({entity, window, columns}) => [
+      [entity, window, ...(columns ? [columns] : [])].join('/'),
       entity === 'sensor.living_room_co2' ? {status:'ready',values:Array.from({length:52}, (_,i) =>
         i >= 18 && i <= 24 ? null : i * 20)} : {status:'empty',values:[]},
     ]));
@@ -134,7 +145,8 @@ panel.hass = {states, language:languageCase || 'de-CH', async callWS(message) {
     case 'backup_restore':
     case 'backup_resume':
     case 'backup_rollback': backupState.previous = true; backupState.pending = false; return device();
-    case 'layout_prepare': return fields.key === 'qa-design' ? {file:structuredClone(designFile),choices:[''],examples:designExamples} :
+    case 'layout_prepare': return fields.key === 'now-playing' ? {file:structuredClone(playerFile),choices:[''],examples:playerExamples} :
+      fields.key === 'qa-design' ? {file:structuredClone(designFile),choices:[''],examples:designExamples} :
       fields.key === 'qa-trio' ? {file:structuredClone(trioFile),choices:['','',''],examples:trioExamples} :
       {file:fields.shared || structuredClone(layoutFile),choices:['sensor.living_room_co2']};
     case 'layout_thumbnails': return {'qa-template':{document:layoutFile.document,bindings:layoutFile.bindings},
@@ -335,6 +347,73 @@ try {
     document.querySelector('output').textContent = await result;
   } else if (reviewCase === 'inner') {
     document.querySelector('output').textContent = await reviewChecks();
+  } else if (roadmapCase) {
+    const compact = fitText('-18.5°C', 'chunky-display-16', 26, 8, false);
+    assert(compact.value === '-18.5°C' && compact.font !== 'chunky-display-16' &&
+      compact.metrics.right - compact.metrics.left + 1 <= 26, 'long readings did not fit on the pixel canvas');
+    const headline = fitText('A VERY LONG TITLE REMAINS READABLE', 'matrix-chunky8x', 38, 16, true);
+    assert(headline.font === 'matrix-chunky8x' && headline.value.endsWith('READABLE'),
+      'scrolling media text was cut or made unnecessarily small');
+    const powerRegion = { unit_auto:true, unit_space:false, fit_text:true, decimals:2 };
+    const watts = formatReadingText(powerRegion, {state:'1250', attributes:{unit_of_measurement:'W'}});
+    const kilowatts = formatReadingText(powerRegion, {state:'1.25', attributes:{unit_of_measurement:'kW'}});
+    assert(watts === '1.25kW' && watts === kilowatts, 'power typography changed with the source unit');
+    states['media_player.test'] = {entity_id:'media_player.test', state:'playing', attributes:{media_title:'NACHTZUG'}};
+    panel.hass = {...panel._hass, states};
+    await panel.refresh();
+    assert(!find('[data-action="quick-open"]') && !find('#rotation-profiles') && !find('[data-action="rotation-pause"]'),
+      'the retired workspace actions are still present');
+    click('layout-library');
+    find('[data-action="template-filter"][data-key="ready"]').click();
+    assert(shown('[data-template-group="ready"]') && !shown('[data-template-group="basics"]'),
+      'ready-made apps cannot be reached through their template category');
+    find('[data-action="layout-template-open"][data-key="now-playing"]').click();
+    await wait();
+    const sources = find('select[data-layout-binding="0"]');
+    assert([...sources.options].map((option) => option.value).join() === ',media_player.test',
+      'the finished app showed sources of the wrong class');
+    input('select[data-layout-binding="0"]', 'media_player.test');
+    click('layout-import-draft');
+    await wait();
+    assert(panel.draft.name === 'Aktueller Titel' && panel.selectedRegion.attribute === 'media_title' &&
+      panel.selectedRegion.entity === 'media_player.test', 'the finished app did not open as an editable draft');
+    click('page-add');
+    assert(panel.editorPage === 1 && panel.layoutDraft.regions.length === 0 && panel.draft.regions.length === 1,
+      'adding a page mutated the first page');
+    click('add-text');
+    input('[data-field="text"]', 'Akku');
+    input('[data-field="scroll_mode"]', 'bounce');
+    input('[data-field="scroll_speed"]', '90');
+    input('[data-field="scroll_hold"]', '600');
+    input('[data-page-field="weather_effect"]', 'snow');
+    click('test');
+    await wait();
+    const pageTest = calls.findLast((item) => item.action === 'test').document;
+    assert(pageTest.regions[0].text === 'Akku' && pageTest.regions[0].scroll_mode === 'bounce' &&
+      pageTest.regions[0].scroll_hold === 600 && pageTest.weather_effect === 'snow', 'clock test targeted the wrong page');
+    input('[data-editor-page]', '0');
+    assert(panel.selectedRegion.attribute === 'media_title', 'page selection changed the original source');
+    click('app-palette-open');
+    input('[data-palette-name]', 'Solarfarbe');
+    input('[data-palette-color="foreground"]', '#ff8833');
+    click('app-palette-save');
+    await wait();
+    assert(panel.draft.palette === 'Solarfarbe' && panel.styledLayout(panel.layoutDraft, panel.draft.palette).regions[0].color === '#ff8833',
+      'the shared palette was not applied');
+    click('icon-open');
+    await wait();
+    find('[data-action="icon-category"][data-key="motion"]').click();
+    find('[data-action="icon-library-size"][data-key="12"]').click();
+    assert(find('[data-action="icon-library-size"][data-key="12"]').getAttribute('aria-pressed') === 'true',
+      'library did not switch to the twelve-pixel view');
+    assert(root.querySelectorAll('#icon-results [data-action="icon-choice"]').length === 5 &&
+      find('#icon-results [data-icon-preview="motion-rain"]'), 'animated gallery is unavailable');
+    find('[data-action="icon-choice"][data-key="motion-rain"]').click();
+    click('icon-use');
+    const selected = panel.draft.regions.find((region) => region.id === panel.selected);
+    assert(selected.icon_size === 12 && selected.box[2] === 12 && selected.bitmap.variants[12].frames.length === 3,
+      'twelve-pixel animated icon did not retain the native artwork');
+    document.querySelector('output').textContent = 'PASS ready-made apps, page editing and clock test, shared palette and native icon sizes';
   } else if (featureCase) {
     const sheet = root.querySelector('link[rel="stylesheet"]');
     if (!sheet.sheet) await new Promise(resolve => sheet.addEventListener('load', resolve, {once:true}));
@@ -1211,13 +1290,13 @@ try {
     posted.layout.regions.some(item => item.type === 'chart'), 'notification lost its independent layout entities');
   assert(posted.display_timing.windows[0].at === '08:15' && posted.sound_timing.windows[0].at === '10:30', 'separate channel schedules lost');
   assert(posted.wake === true && posted.sound === 'ding', 'display wake policy was not saved independently of the tone');
-  warningStates[posted.id] = {ended:false};
+  warningStates[posted.id] = {started:Date.now() / 1000,ended:false};
   warningDelivery[posted.id] = {display:'showing',sound:'played'};
   await panel.refresh();
   assert(find('#notification-now').textContent.includes('CO₂-Warnung') &&
     find('#notification-now [data-state="effective"]').textContent === 'Auf der Uhr' &&
     shown('#notification-now [data-action="warning-ack"]'), 'active notification missing from the live panel');
-  warningStates[posted.id] = {ended:true};
+  warningStates[posted.id] = {...warningStates[posted.id],ended:true};
   delete warningDelivery[posted.id];
   await panel.refresh();
   find('#notification-id').click();
@@ -1255,7 +1334,7 @@ try {
     find('#template-search-feedback').textContent === '1 Treffer', 'template search did not match the description or CO₂ spelling');
   input('#template-query', '');
   assert(['qa-trio','qa-pair'].map((key) => find(`[data-template-preview="${key}"]`).closest('section').querySelector('h3').textContent).join() ===
-    'Drei Werte,Zwei Werte', 'templates with multiple readings are not grouped');
+    'Vergleich,Vergleich', 'template layouts are not grouped by intent');
   find('[data-action="layout-template-open"][data-key="qa-trio"]').click();
   await wait();
   assert([...root.querySelectorAll('.layout-binding strong')].map((label) => label.textContent).join() === 'CO₂,Beleuchtungsstärke,Luftfeuchte',
@@ -1264,14 +1343,14 @@ try {
   await wait();
   find('[data-action="layout-template-open"][data-key="qa-design"]').click();
   await wait();
-  assert(shown('[data-layout-example]') && !find('[data-layout-binding]').value, 'illustrative values are not distinguished from real entities');
+  assert(find('[data-layout-source-status]').textContent === 'Beispielwert' && !find('[data-layout-binding]').value, 'illustrative values are not distinguished from real entities');
   const templateValues = () => find('#layout-preview').getContext('2d').getImageData(0,0,52,16).data.join();
   const beforeMapping = templateValues();
   input('[data-layout-binding]', 'sensor.living_room_co2');
-  assert(!shown('[data-layout-example]') && templateValues() !== beforeMapping, 'live values did not replace sample values');
+  assert(find('[data-layout-source-status]').textContent === 'Werte aus Home Assistant' && templateValues() !== beforeMapping, 'live values did not replace sample values');
   click('layout-library');
   await wait();
-  find('.template-filters [data-key="basics"]').click();
+  find('.template-filters [data-key="own"]').click();
   assert(find('.template-gallery').textContent.includes('Meine Vorlagen') && shown('[data-template-preview="qa-template"]') &&
     !shown('[data-template-preview="qa-design"]'),
     'template gallery is missing the custom group or the rendered layout preview');
@@ -1374,16 +1453,23 @@ try {
   click('new');
   click('icon-open');
   await wait();
-  assert(Object.keys(offlineIcons).length >= 100 &&
-    Object.values(offlineIcons).every((icon) => icon.category && icon.pixels.length === 64 && icon.pixels.some(Boolean)),
-    'offline icon selection or pixel dimensions are invalid');
-  assert(Object.keys(homeColorArt).length === 59 && Object.keys(homeColorArt).every((key) => {
-    const icon = offlineIcons[key];
-    return icon && homeIconCategories.includes(icon.category) && new Set(icon.pixels.filter((pixel) => pixel !== null)).size > 1;
-  }), 'the new home icons are missing or not multicolored');
+  const offline = Object.values(offlineIcons);
+  assert(offline.length === 210 && offline.every((icon) => icon.category && [6, 8, 12].every((size) => {
+    const variant = icon.variants[size];
+    return variant.width === size && variant.height === size && variant.pixels.length === size ** 2 &&
+      variant.pixels.some(Boolean) && variant.pixels.some((pixel) => pixel === null) &&
+      (!icon.frames || new Set(variant.frames.map((frame) => frame.pixels.join())).size >= 2);
+  })), 'offline icons are missing native pixel sizes or motion frames');
+  const houseIcons = offline.filter((icon) => homeIconCategories.includes(icon.category));
+  assert(houseIcons.length === 59 && houseIcons.every((icon) => new Set(icon.pixels.filter((pixel) => pixel !== null)).size > 1),
+    'home icons are missing their colours');
   find('[data-action="icon-category"][data-key="colorful"]').click();
+  assert(root.querySelectorAll('#icon-results [data-icon-preview]').length === 28 &&
+    shown('[data-action="icon-local-more"]'), 'offline icon tiles are not paged');
+  click('icon-local-more');
+  click('icon-local-more');
   assert(root.querySelectorAll('#icon-results [data-icon-preview]').length >= 37 &&
-    find('[data-icon-preview="solarColor"]') && find('[data-icon-preview="washerColor"]'),
+    find('[data-icon-preview="solarColor"]'),
     'the advertised multicolored library is not available offline');
   assert(find('#panel-dialog').scrollWidth <= find('#panel-dialog').clientWidth + 1, 'icon gallery overflows horizontally');
   for (const [category, key] of Object.entries({rooms:'homeLivingRoom', furniture:'homeSofa', 'smart-home':'homeMotionSensor', household:'homeDishwasher'})) {
@@ -1402,10 +1488,13 @@ try {
   assert(panel.draft.regions.some((item) => item.type === 'icon' && item.bitmap.name === 'Akku'), 'offline icon not embedded');
   assert(find('[data-field="icon_size"]').value === '8', 'new icon defaults to a fixed size');
   input('[data-field="icon_size"]', '6');
+  const batteryColor = offlineIcons.battery.variants[6].pixels.find(Boolean);
+  const matchesPixel = (rgba, index, color) => index % 4 === 0 &&
+    (rgba[index] << 16 | rgba[index + 1] << 8 | rgba[index + 2]) === color;
   const footprint = () => {
     panel.paint();
     const rgba = find('#preview').getContext('2d').getImageData(0, 0, 20, 16).data;
-    return rgba.filter((value, index) => index % 4 === 1 && value === 0xE6).length;
+    return rgba.filter((_, index) => matchesPixel(rgba, index, batteryColor)).length;
   };
   const sixPixels = footprint();
   input('[data-box="2"]', '16');
@@ -1413,7 +1502,7 @@ try {
   const firstIconPixel = (axis) => {
     panel.paint();
     const rgba = find('#preview').getContext('2d').getImageData(0, 0, 20, 16).data;
-    return Math.min(...[...rgba].flatMap((value, index) => index % 4 === 1 && value === 0xE6 ?
+    return Math.min(...[...rgba].flatMap((_, index) => matchesPixel(rgba, index, batteryColor) ?
       [axis === 'x' ? Math.floor(index / 4) % 20 : Math.floor(index / 80)] : []));
   };
   assert(find('[data-field="align"][value="center"]').checked && find('[data-field="valign"][value="center"]').checked,
@@ -1453,7 +1542,7 @@ try {
     'element background gradient is not drawn at the element edge');
   input('[data-background-mode="element"]', 'none');
   const painted = find('#preview').getContext('2d').getImageData(0,0,8,16).data;
-  assert(painted.some((value,index) => index % 4 === 1 && value === 0xE6), 'icon pixels missing in editor');
+  assert(painted.some((_, index) => matchesPixel(painted, index, offlineIcons.battery.variants[8].pixels.find(Boolean))), 'icon pixels missing in editor');
   click('icon-open');
   await wait();
   const pngCanvas = document.createElement('canvas');
@@ -1552,7 +1641,7 @@ try {
   states['binary_sensor.motion'].state = 'on';
   panel.paint();
   const iconPreview = find('#preview').getContext('2d').getImageData(0,0,52,16).data;
-  assert(iconPreview.some((value,i) => i % 4 === 0 && value === 0x85 && iconPreview[i+1] === 0xE3), 'active rule icon missing from preview');
+  assert(iconPreview.some((_, index) => matchesPixel(iconPreview, index, offlineIcons.check.variants[8].pixels.find(Boolean))), 'active rule icon missing from preview');
   input('[data-icon-tint-mode]', 'tint');
   input('[data-field="tint"]', '#973210');
   click('region-rule-add');

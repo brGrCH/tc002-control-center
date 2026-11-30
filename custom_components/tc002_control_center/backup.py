@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 import json
 import re
 from time import monotonic
@@ -13,15 +14,16 @@ from .app_settings import configurable, config_path, config_values, normalize_bu
 from .client import AwtrixError
 from .const import DOMAIN
 from .indicators import indicator_off, parse_indicator, parse_indicators
-from .inputs import ENTITY_ACTIONS, normalize_bindings
+from .inputs import ENTITY_ACTIONS, normalize_bindings, normalize_profiles
 from .icon_pixels import ICON_KEY, MAX_LIBRARY_ICONS, normalize_bitmap
-from .model import ENTITY_ID, IDENTIFIER, InvalidLayout, normalize_document
+from .model import ENTITY_ID, IDENTIFIER, InvalidLayout, normalize_document, normalize_palettes
 from .rotation import MAX_DURATION_MS, TIMING_FIELDS, timing_patch
-from .schedule import normalize_plan
+from .schedule import default_plan, normalize_plan
 from .templates import MAX_TEMPLATES, normalize_file
 from .warnings import normalize_warning
 
 FORMAT = "tc002-control-center-backup"
+PACKAGE_FORMAT = "tc002-control-center-package"
 VERSION = 2
 MAX_BACKUP_BYTES = 32 * 1024 * 1024
 APP_KEY = re.compile(r"tc2-[0-9a-f]{24}")
@@ -74,7 +76,7 @@ def _normalize_native(raw, plan):
             "manual_indicators": indicators}
 
 
-def normalize_snapshot(raw):
+def normalize_snapshot(raw, *, enforce_weekly_limit=True):
     raw = _mapping(raw)
     apps = {}
     for key, record in _mapping(raw.get("apps")).items():
@@ -104,7 +106,7 @@ def normalize_snapshot(raw):
         layout = _mapping(rule.get("layout"))
         warnings[key] = normalize_warning(rule | {"name": layout.get("name"), "layout": layout,
                                                   "layout_follows_trigger": rule.get("layout_follows_trigger", True)})
-    plan = normalize_plan(_mapping(raw.get("plan")))
+    plan = normalize_plan(_mapping(raw.get("plan")), enforce_weekly_limit=enforce_weekly_limit)
     mode = raw.get("brightness_mode")
     if mode not in ("fixed", "sensor") or (mode == "sensor" and not plan["sensor"]["entity"]):
         raise InvalidLayout("Der gesicherte Helligkeitsmodus ist ungültig.")
@@ -112,9 +114,14 @@ def normalize_snapshot(raw):
     if any(not isinstance(key, str) or not IDENTIFIER.fullmatch(key) or type(value) is not bool
            for key, value in visibility.items()):
         raise InvalidLayout("Die gesicherte App-Sichtbarkeit ist ungültig.")
+    extra = {}
+    if raw.get("profiles"):
+        extra["profiles"] = normalize_profiles(raw["profiles"])
+    if raw.get("palettes"):
+        extra["palettes"] = normalize_palettes(raw["palettes"])
     return {
-        "apps": apps, "templates": templates, "icons": icons, "warnings": warnings, "plan": plan,
-        "input_bindings": normalize_bindings(raw.get("input_bindings")), "brightness_mode": mode,
+        **extra, "apps": apps, "templates": templates, "icons": icons, "warnings": warnings, "plan": plan,
+        "input_bindings": normalize_bindings(raw.get("input_bindings"), restore=True), "brightness_mode": mode,
         "schedule_visibility": dict(visibility),
         "native": _normalize_native(raw["native"], plan),
     }
@@ -125,8 +132,17 @@ def map_entities(snapshot, replace):
     result = deepcopy(snapshot)
 
     def map_layout(document):
+        for page in document.get("pages", []):
+            map_layout(page)
+        if rule := document.get("duration_when"):
+            rule["entity"] = replace(rule["entity"], False)
+        for field in ("hide_when_zero", "weather_entity"):
+            if document.get(field):
+                document[field] = replace(document[field], False)
         for region in document["regions"]:
             region["entity"] = replace(region["entity"], False)
+            if region.get("secondary_entity"):
+                region["secondary_entity"] = replace(region["secondary_entity"], False)
             for rule in region.get("rules", []):
                 if "entity" in rule:
                     rule["entity"] = replace(rule["entity"], False)
@@ -153,10 +169,18 @@ def map_entities(snapshot, replace):
             rule["entity"] = replace(rule["entity"], True)
     for warning in result["warnings"].values():
         warning["entity"] = replace(warning["entity"], True)
+        for condition in warning.get("conditions", []):
+            condition["entity"] = replace(condition["entity"], True)
         map_layout(warning["layout"])
-    for binding in result["input_bindings"].values():
+    def map_binding(binding):
         if binding["action"] in ENTITY_ACTIONS:
             binding["target"] = replace(binding["target"], True)
+        for step in binding.get("actions", []):
+            map_binding(step)
+
+    for bindings in (result["input_bindings"], *result.get("profiles", {}).get("inputs", {}).values()):
+        for binding in bindings.values():
+            map_binding(binding)
     return result
 
 
@@ -184,7 +208,8 @@ def export_file(snapshot, read_state, include_entities):
 
 def read_file(raw):
     raw = _mapping(raw)
-    if raw.get("format") != FORMAT or type(raw.get("version")) is not int or raw["version"] not in (1, VERSION):
+    if (raw.get("format") not in (FORMAT, PACKAGE_FORMAT) or type(raw.get("version")) is not int
+            or raw["version"] not in (1, VERSION)):
         raise InvalidLayout("Diese Datei ist keine unterstützte Gesamtsicherung.")
     references = raw.get("references")
     if not isinstance(references, list):
@@ -228,6 +253,11 @@ def read_file(raw):
     except (KeyError, AttributeError, IndexError, TypeError) as err:
         raise InvalidLayout("Die Struktur der Sicherungsdatei ist ungültig.") from err
 
+    if raw["format"] == PACKAGE_FORMAT:
+        if (raw["version"] != VERSION or len(config["apps"]) != 1 or config["native"] is not None
+                or config["templates"] or config["icons"] or config["input_bindings"] or config.get("profiles")):
+            raise InvalidLayout("Ein App-Paket muss genau eine App und die ausgewählten Regeln enthalten.")
+
     def restore_reference(proxy, required):
         if not proxy:
             return proxy
@@ -252,7 +282,11 @@ def preview_file(raw, states):
         matches = [key for key, state in available.items() if has_hints and key.startswith(f"{domain}.")
                    and all(not hint or state.attributes.get(attr) == hint for attr, hint in hints.items())]
         item["suggestion"] = matches[0] if len(matches) == 1 else ""
-    return {"references": list(references.values()), "scope": "configuration" if native is None else "complete",
+    package = raw["format"] == PACKAGE_FORMAT
+    package_name = next(iter(config["apps"].values()))["draft"]["name"] if package else None
+    return {"references": list(references.values()),
+            "scope": "package" if package else "configuration" if native is None else "complete",
+            **({"app": package_name} if package else {}),
             "manual_indicators": len((native or {}).get("manual_indicators", {})), "counts": {
         "apps": len(config["apps"]), "published": sum(bool(app["published"]) for app in config["apps"].values()),
         "templates": len(config["templates"]), "icons": len(config["icons"]),
@@ -361,10 +395,12 @@ class BackupManager:
         if for_rollback and busy_apps:
             raise InvalidLayout("Schliesse zuerst offene App-Übertragungen oder Löschungen ab.")
         # Export stored drafts and committed publications even during a device operation.
-        snapshot = await runtime.hass.async_add_executor_job(normalize_snapshot, {
+        # Preserve already stored plans in exports and rollback snapshots.
+        snapshot = await runtime.hass.async_add_executor_job(partial(normalize_snapshot, enforce_weekly_limit=False), {
             "apps": runtime.records, "templates": runtime.templates, "icons": runtime.icons, "warnings": runtime.warnings,
             "plan": runtime.plan, "input_bindings": runtime.input_bindings, "brightness_mode": runtime._mode,
             "schedule_visibility": runtime._schedule_visibility, "native": None,
+            "profiles": getattr(runtime, "profiles", {}), "palettes": getattr(runtime, "palettes", {}),
         })
         if include_native and not (self.pending or busy_apps):
             try:
@@ -463,9 +499,85 @@ class BackupManager:
         return {"target": snapshot, "before": before, "retire": sorted(retire), "preserve_previous": preserve_previous,
                 "started": datetime.now(timezone.utc).isoformat()}
 
+    async def async_export_package(self, key, selection, include_entities):
+        runtime = self.runtime
+        async with runtime._lock:
+            runtime._ensure_active()
+            if key not in runtime.records:
+                raise InvalidLayout("Speichere den Entwurf vor dem Teilen als Paket.")
+            app = runtime.records[key]
+            warnings = selection.get("warnings", [])
+            indicators = selection.get("indicators", [])
+            if (not isinstance(warnings, list) or any(not isinstance(item, str) for item in warnings)
+                    or not isinstance(indicators, list) or any(item not in ("1", "2", "3") for item in indicators)):
+                raise InvalidLayout("Wähle die gewünschten Regeln für das Paket.")
+            plan = default_plan()
+            draft = dict(app["draft"])
+            if selection.get("visibility", True):
+                plan["visibility_rules"] = [rule for rule in runtime.plan.get("visibility_rules", []) if rule["app"] == key]
+            else:
+                draft.pop("hide_when_zero", None)
+            plan["indicators"] = {number: config for number, config in runtime.plan.get("indicators", {}).items()
+                                  if number in indicators}
+            shared = normalize_snapshot({
+                "apps": {key: {"draft": draft, "published": None}}, "plan": plan, "brightness_mode": "fixed",
+                "native": None, "templates": {}, "input_bindings": {},
+                "warnings": {item: warning for item, warning in runtime.warnings.items() if item in warnings},
+                "palettes": {name: palette for name, palette in runtime.palettes.items() if name == draft.get("palette")},
+            })
+            return export_file(shared, runtime.hass.states.get, include_entities) | {"format": PACKAGE_FORMAT}
+
+    async def _import_package(self, snapshot):
+        runtime = self.runtime
+        async with runtime._lock:
+            runtime._ensure_active()
+            source, app = next(iter(snapshot["apps"].items()))
+            new_key = f"tc2-{uuid4().hex[:24]}"
+            plan = deepcopy(runtime.plan)
+            plan["visibility_rules"].extend(rule | {"app": new_key} for rule in snapshot["plan"]["visibility_rules"]
+                                            if rule["app"] == source)
+            indicators = plan["indicators"]
+            for number, config in snapshot["plan"]["indicators"].items():
+                if number in indicators:
+                    if len(indicators[number]["rules"]) + len(config["rules"]) > 6:
+                        raise InvalidLayout("Ein Indikator hat bereits zu viele Regeln für dieses Paket.")
+                    if indicators[number]["enabled"]:
+                        raise InvalidLayout("Deaktiviere den betroffenen automatischen Indikator vor dem Paketimport.")
+                    indicators[number]["rules"].extend(config["rules"])
+                else:
+                    indicators[number] = config | {"enabled": False}
+            plan = normalize_plan(plan, enforce_weekly_limit=False)
+            warnings = dict(runtime.warnings)
+            for item in snapshot["warnings"].values():
+                key = f"tcw-{uuid4().hex[:24]}"
+                warnings[key] = item | {"id": key, "enabled": False}
+            palettes = dict(runtime.palettes)
+            draft = dict(app["draft"])
+            for name, colors in snapshot.get("palettes", {}).items():
+                target = name
+                if palettes.get(name) not in (None, colors):
+                    target = f"{name[:29]} {uuid4().hex[:8]}"
+                palettes[target] = colors
+                if draft.get("palette") == name:
+                    draft["palette"] = target
+            palettes = normalize_palettes(palettes)
+            before = (runtime.plan, runtime.plan_revision, runtime.warnings, runtime.warning_revision, runtime.palettes)
+            runtime.plan, runtime.warnings, runtime.palettes = plan, warnings, palettes
+            runtime.plan_revision += 1
+            runtime.warning_revision += 1
+            try:
+                await runtime._write(runtime.records | {new_key: {"draft": draft, "published": None, "revision": 1}})
+            except OSError:
+                runtime.plan, runtime.plan_revision, runtime.warnings, runtime.warning_revision, runtime.palettes = before
+                raise
+            runtime._watch_entities()
+        return runtime.get_state()
+
     async def async_restore(self, shared, choices):
         runtime = self.runtime
         snapshot = await runtime.hass.async_add_executor_job(resolve_file, shared, choices)
+        if shared["format"] == PACKAGE_FORMAT:
+            return await self._import_package(snapshot)
         async with runtime._lock:
             runtime._ensure_active()
             before = await self._rollback_snapshot(snapshot)
@@ -577,7 +689,13 @@ class BackupManager:
         published_payloads = {}
         for key, record in snapshot["apps"].items():
             if record["published"]:
-                payload = await runtime.async_layout_payload(record["published"])
+                document = record["published"]
+                if document.get("pages") or document.get("duration_when") or document.get("palette"):
+                    payload = await runtime.async_layout_payload(
+                        runtime._app_page(document), palettes=snapshot.get("palettes", {}),
+                    )
+                else:
+                    payload = await runtime.async_layout_payload(document)
                 await runtime._put_pushed_app(key, payload)
                 published_payloads[key] = payload
         await runtime._read_inventory()

@@ -49,6 +49,12 @@ onLanguageChange(() => {
         <div id="brightness-rules" class="plan-rules"></div>
       </div>
     </section>
+    ${[["volume", "Lautstärkezeiten"], ["alertVolume", "Lautstärkezeiten für Benachrichtigungen"]].map(([kind, label]) => `
+      <section class="surface control-deck">
+        <div class="section-heading"><h3>${tr(label)}</h3>
+          <button class="with-icon" data-action="plan-add" data-key="${kind}">${uiIcon("plus", "+")} ${tr("Hinzufügen")}</button></div>
+        <div id="${kind}-rules" class="plan-rules"></div>
+      </section>`).join("")}
   </div>
   <div class="surface save-bar" id="plan-save-bar" hidden>
     <span class="muted">${tr("Ungespeicherte Änderungen")}</span>
@@ -130,7 +136,8 @@ export function weekdayPicker(days, attribute, legend = tr("Wochentage")) {
 export function planRuleSummary(rule) {
   const when = [rule.at, rule.until].filter(Boolean).join("–") || tr("Uhrzeit wählen");
   const days = rule.days.length === 7 ? tr("Täglich") : weekdays.filter((_, index) => rule.days.includes(index)).map((day) => tr(day)).join(", ") || tr("Tage wählen");
-  const label = rule.kind === "power" ? (rule.value ? tr("Display einschalten") : tr("Display ausschalten")) :
+  const label = ["volume", "alertVolume"].includes(rule.kind) ? tr("{0} % Lautstärke", rule.value) :
+    rule.kind === "power" ? (rule.value ? tr("Display einschalten") : tr("Display ausschalten")) :
     rule.value === "sensor" ? tr("Helligkeit dem Sensor überlassen") : Number.isFinite(rule.value) ? tr("{0} % Helligkeit", rule.value) : tr("Helligkeit");
   return { label, when: `${days} · ${when}` };
 }
@@ -139,7 +146,9 @@ export function ruleForms(rules, escape, openRules) {
   if (!rules.length) return `<p class="muted plan-empty">${tr("Noch keine Zeitpläne")}</p>`;
   const option = (value, label, selected) => `<option value="${escape(value)}" ${selected ? "selected" : ""}>${escape(label)}</option>`;
   return rules.map((rule) => {
-    const shown = rule.kind === "power" ? `<label>Display<select data-plan-field="power">
+    const shown = ["volume", "alertVolume"].includes(rule.kind) ?
+      `<label>${tr("Lautstärke in %")}<input data-plan-field="volume" type="number" min="0" max="100" value="${escape(rule.value)}"></label>` :
+      rule.kind === "power" ? `<label>Display<select data-plan-field="power">
         ${option("on", tr("Ein"), rule.value)}${option("off", tr("Aus"), !rule.value)}</select></label>
         <label>${tr("Ende (optional)")}<input data-plan-field="until" type="time" value="${escape(rule.until)}" aria-describedby="end-${escape(rule.id)}"></label>`
         : `<label>${tr("Helligkeitsmodus")}<select data-plan-field="brightness-mode">${option("fixed", tr("Fest"), rule.value !== "sensor")}

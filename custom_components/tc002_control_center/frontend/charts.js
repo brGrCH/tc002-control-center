@@ -8,16 +8,34 @@ onLanguageChange(() => {
 const chartEntityId = /^[a-z0-9_]+\.[a-z0-9_]+$/;
 const tc002FirstLight = 918 / 65535;
 
-export function chartKey(entity, window) {
-  return entity + "/" + window;
+export function chartKey(entity, window, columns) {
+  return columns ? entity + "/" + window + "/" + columns : entity + "/" + window;
+}
+
+export function barColumns(region) {
+  const width = region.box[2];
+  const barWidth = Math.min(width, region.bar_width ?? 1);
+  return Math.floor((width - barWidth) / (barWidth + (region.bar_gap ?? 1))) + 1;
+}
+
+export function regionChartKey(region, entity = region.entity) {
+  return chartKey(entity, region.window, region.chart_type === "bar" && entity === region.entity ? barColumns(region) : null);
 }
 
 export function chartQueries(document) {
   const queries = new Map();
   for (const region of document?.regions || []) {
     const { entity, window } = region;
-    if (region.type === "chart" && chartEntityId.test(entity) && window in chartWindowLabels) {
-      queries.set(chartKey(entity, window), { entity, window });
+    if (region.type === "chart" && window in chartWindowLabels) {
+      for (const id of [entity, region.secondary_entity]) if (id && chartEntityId.test(id)) {
+        const columns = region.chart_type === "bar" && id === entity ? barColumns(region) : null;
+        queries.set(chartKey(id, window, columns), { entity: id, window, ...(columns && { columns }) });
+      }
+    } else if (region.attribute?.startsWith("tc002_") && entity && chartEntityId.test(entity)) {
+      queries.set(chartKey(entity, region.attribute), { entity, window: region.attribute });
+    } else if (region.summary && !region.attribute && entity && chartEntityId.test(entity)) {
+      const period = region.summary === "trend" ? 60 : 0;
+      queries.set(chartKey(entity, period), { entity, window: period });
     }
   }
   return queries;
@@ -29,7 +47,7 @@ export function chartFields(region, escape) {
   return `<label>${tr("Diagrammtyp")}<select data-field="chart_type">` +
     options({ line: tr("Linie"), bar: tr("Säulen") }, region.chart_type) + '</select></label>' +
     `<label>${tr("Zeitraum")}<select data-field="window">` + options(chartWindowLabels, region.window) + '</select></label>' +
-    (region.chart_type === "bar" ? `<div class="pair">
+    (region.chart_type === "bar" ? `<small>${tr("Jede Säule zeigt den höchsten Messwert im Zeitintervall.")}</small><div class="pair">
       <label>${tr("Balkenbreite in px")}<input data-field="bar_width" type="number" min="1" max="16" step="1" value="${region.bar_width ?? 1}"></label>
       <label>${tr("Abstand in px")}<input data-field="bar_gap" type="number" min="0" max="16" step="1" value="${region.bar_gap ?? 1}"></label>
       </div>` : `<label>${tr("Linienstärke in px")}<input data-field="line_width" type="number" min="1" max="5" step="1" value="${region.line_width ?? 1}"></label>`) +
@@ -272,17 +290,25 @@ function drawChartLine(plot, x, y, targetX, targetY) {
 }
 
 export function drawChart(context, region, history, stops = null, gamma = 1) {
-  const values = history?.values;
+  let values = history?.values;
   if (!values?.length) return;
   const [left, top, width, height] = region.box;
   const bars = region.chart_type === "bar";
   const barWidth = Math.min(width, region.bar_width ?? 1);
   const stride = barWidth + (region.bar_gap ?? 1);
   const columns = bars ? Math.floor((width - barWidth) / stride) + 1 : width;
+  if (bars && values.length > columns) {
+    const source = values;
+    values = Array.from({ length: columns }, (_, column) => {
+      const group = source.slice(Math.floor(column * source.length / columns),
+        Math.floor((column + 1) * source.length / columns)).filter(Number.isFinite);
+      return group.length ? Math.max(...group) : null;
+    });
+  }
   const indices = Array.from({ length: columns }, (_, i) => columns === 1 ? values.length - 1 :
     Math.floor(i * (values.length - 1) / (columns - 1) + 0.5));
   const visible = indices.map((index) => values[index]).filter(Number.isFinite);
-  if (!visible.length || (region.scale === "fixed" && !(region.max > region.min))) return;
+  if (!visible.length || (region.scale === "fixed" && region.max < region.min)) return;
   const min = region.scale === "fixed" ? region.min : Math.min(...visible);
   const max = region.scale === "fixed" ? region.max : Math.max(...visible);
   const pixels = new Uint8Array(width * height);

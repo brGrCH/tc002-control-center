@@ -20,6 +20,7 @@ CASES = (
     ("English fallback", "1100,920", "?language=fr"),
     ("Features desktop", "1440,1000", "?features=1"),
     ("Features compact English", "760,900", "?features=1&language=en&theme=dark"),
+    ("Roadmap workflows", "1280,900", "?roadmap=1"),
     ("Review at 390 px German", "520,900", "?review=1"),
     ("Review at 390 px English", "520,900", "?review=1&language=en&theme=dark"),
 )

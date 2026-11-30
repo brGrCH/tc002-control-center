@@ -41,6 +41,10 @@ class AwtrixClient:
         self._base = URL.build(scheme="http", host=clean_host(host))
         self._auth = BasicAuth(username, password, encoding="utf-8") if username else None
 
+    @property
+    def base_url(self) -> str:
+        return str(self._base)
+
     async def request(self, method: str, path: str, payload: dict | bool | None = None) -> dict | list:
         """Return JSON or raise a classified exception."""
         try:

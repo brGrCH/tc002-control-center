@@ -7,11 +7,12 @@ import re
 from typing import Any
 
 from .charts import (
-    CHART_WINDOWS, background_color, background_gradient_commands, chart_draw_commands, display_colors, gradient_color,
+    CHART_WINDOWS, background_color, background_gradient_commands, bar_columns, chart_draw_commands, display_colors, gradient_color,
     progress_gradient_commands,
 )
 from .icon_pixels import ICON_SIZES, animated_icon, effect_frames, gif_data_url, icon_draw_commands, normalize_bitmap
-from .raster_fonts import RASTER_FONTS, raster_text
+from .measurement_units import convert
+from .raster_fonts import RASTER_FONTS, fit_text, raster_text, text_size
 
 WIDTH = 52
 HEIGHT = 16
@@ -131,7 +132,7 @@ def _normalize_background_animation(raw, scope):
         scope["background_animation"] = animation
 
 
-def normalize_document(raw: dict) -> dict:
+def normalize_document(raw: dict, *, allow_pages=True) -> dict:
     """Return an independent document with only supported fields."""
     if not isinstance(raw, dict):
         raise InvalidLayout("Das Layout ist ungültig.")
@@ -156,6 +157,14 @@ def normalize_document(raw: dict) -> dict:
     if "background_gradient" in raw:
         document["background_gradient"] = _background_gradient(raw["background_gradient"])
     _normalize_background_animation(raw, document)
+    overlay = raw.get("weather_effect", "")
+    if overlay:
+        if overlay not in ("rain", "snow", "thunder", "auto"):
+            raise InvalidLayout("Wähle einen gültigen Wettereffekt.")
+        entity = _string(raw.get("weather_entity", ""), 255, "Die Wetterentität")
+        if entity and (not ENTITY_ID.fullmatch(entity) or not entity.startswith("weather.")):
+            raise InvalidLayout("Wähle eine Wetterentität für den Wettereffekt.")
+        document.update(weather_effect=overlay, weather_entity=entity)
     app_background_layer = bool(_active_background(document) or document.get("background_animation"))
     if len(normalized) + app_background_layer + sum(_needs_background_layer(region) for region in normalized) > 16:
         raise InvalidLayout("Die Uhr erlaubt bis zu 16 Bereiche. Einige Hintergründe belegen einen zusätzlichen Bereich.")
@@ -163,7 +172,61 @@ def normalize_document(raw: dict) -> dict:
         _uses_image(region) + bool(region.get("background_animation")) for region in normalized)
     if assets > 4:
         raise InvalidLayout("Die Uhr erlaubt bis zu vier animierte Bereiche pro Layout.")
+    if allow_pages:
+        if palette := _string(raw.get("palette", ""), 40, "Der Farbstil").strip():
+            document["palette"] = palette
+        hide_zero = _string(raw.get("hide_when_zero", ""), 255, "Die Entitäts-ID")
+        if "hide_when_zero" in raw:
+            if hide_zero and not ENTITY_ID.fullmatch(hide_zero):
+                raise InvalidLayout("Wähle eine gültige Entität für die Sichtbarkeitsregel.")
+            document["hide_when_zero"] = hide_zero
+        pages = raw.get("pages", [])
+        if not isinstance(pages, list) or len(pages) > 7:
+            raise InvalidLayout("Eine App kann bis zu acht Seiten enthalten.")
+        if pages:
+            interval = raw.get("page_interval", 5)
+            if type(interval) is not int or not 1 <= interval <= 120:
+                raise InvalidLayout("Das Wechselintervall muss zwischen 1 und 120 Sekunden liegen.")
+            document["page_interval"] = interval
+            document["pages"] = []
+            for index, page in enumerate(pages, start=2):
+                if not isinstance(page, dict):
+                    raise InvalidLayout("Die App-Seite ist ungültig.")
+                page_name = _string(page.get("name", f"Seite {index}"), 80, "Der Seitenname").strip()
+                document["pages"].append(normalize_document(
+                    page | {"name": page_name or f"Seite {index}", "duration": 0}, allow_pages=False,
+                ))
+        if raw.get("duration_when") is not None:
+            rule = raw["duration_when"]
+            comparison = normalize_comparison(rule)
+            entity = _string(rule.get("entity", ""), 255, "Die Regel-Entität")
+            seconds = rule.get("seconds")
+            if (entity and not ENTITY_ID.fullmatch(entity)) or type(seconds) is not int or not 1 <= seconds <= 3600:
+                raise InvalidLayout("Wähle eine gültige Entität und Dauer für die Dauerregel.")
+            document["duration_when"] = comparison | {"entity": entity, "seconds": seconds}
     return document
+
+
+def normalize_palettes(raw):
+    if not isinstance(raw, dict) or len(raw) > 24:
+        raise InvalidLayout("Speichere bis zu 24 Farbstile.")
+    palettes = {}
+    for name, colors in raw.items():
+        if not isinstance(name, str) or name != name.strip() or not 1 <= len(name) <= 40:
+            raise InvalidLayout("Gib dem Farbstil einen Namen mit bis zu 40 Zeichen.")
+        if not isinstance(colors, dict) or colors.keys() != {"background", "foreground", "accent"}:
+            raise InvalidLayout("Wähle drei Farben für den Farbstil.")
+        palettes[name] = {key: _color(value) for key, value in colors.items()}
+    return palettes
+
+
+def apply_palette(document, palette):
+    if not palette:
+        return document
+    return document | {"background": palette["background"], "regions": [
+        region | {"color": palette["foreground" if region["type"] in ("text", "line") else "accent"]}
+        if region["type"] != "icon" else region for region in document["regions"]
+    ]}
 
 
 def _needs_background_layer(region: dict) -> bool:
@@ -317,6 +380,32 @@ def _normalize_region(raw: Any) -> dict:
         region["animation"] = _animation(raw["animation"])
     if kind == "line":
         return region
+    if kind in ("text", "bar"):
+        if attribute := _string(raw.get("attribute", ""), 120, "Das Entitätsattribut"):
+            region["attribute"] = attribute
+        if summary := raw.get("summary"):
+            if summary not in ("trend", "daily_min", "daily_max"):
+                raise InvalidLayout("Wähle eine gültige Auswertung.")
+            region["summary"] = summary
+    if kind in ("text", "bar", "chart"):
+        if raw.get("unit_auto") is True:
+            region["unit_auto"] = True
+        for field in ("scale_unit", "display_unit") if kind == "text" else ("scale_unit",):
+            if target := raw.get(field):
+                if not isinstance(target, str) or target not in ("W", "kW", "Wh", "kWh", "°C", "°F", "K"):
+                    raise InvalidLayout("Wähle eine gültige Masseinheit.")
+                region[field] = target
+        if "secondary_entity" in raw:
+            second = _string(raw["secondary_entity"], 255, "Die zweite Entitäts-ID")
+            if second and not ENTITY_ID.fullmatch(second):
+                raise InvalidLayout("Wähle eine gültige zweite Entität.")
+            region["secondary_entity"] = second
+        if kind != "chart" and (operation := raw.get("operation")):
+            if operation not in ("add", "subtract", "multiply", "divide"):
+                raise InvalidLayout("Wähle eine gültige Berechnung.")
+            region["operation"] = operation
+        if kind == "chart" and "secondary_color" in raw:
+            region["secondary_color"] = _color(raw["secondary_color"])
     if kind in ("text", "bar", "chart") and "gradient" in raw:
         region["gradient"] = normalize_gradient(raw["gradient"])
     if kind == "text":
@@ -332,14 +421,26 @@ def _normalize_region(raw: Any) -> dict:
         if unit_source not in ("entity", "custom") or type(unit_space) is not bool:
             raise InvalidLayout("Wähle eine gültige Einheit und Leerzeichen-Einstellung.")
         unit_text = _string(raw.get("unit_text", ""), 24, "Die eigene Einheit").strip()
+        if mode := raw.get("scroll_mode"):
+            if mode not in ("loop", "bounce", "wrap"):
+                raise InvalidLayout("Wähle eine gültige Lauftext-Bewegung.")
+            region["scroll_mode"] = mode
+        for field, lower, upper in (("scroll_speed", 1, 500), ("scroll_hold", 0, 10000)):
+            if field in raw:
+                value = raw[field]
+                if type(value) is not int or not lower <= value <= upper:
+                    raise InvalidLayout("Lauftext-Geschwindigkeit oder Pause liegt ausserhalb des gültigen Bereichs.")
+                region[field] = value
         return region | {
             "font": font, "align": align, "scroll": raw.get("scroll", True) is True,
             "show_unit": raw.get("show_unit", True) is True,
             "decimals": decimals,
             "text": _string(raw.get("text", ""), 120, "Text und Präfix"),
+            **({"fit_text": True} if raw.get("fit_text") is True else {}),
             **({"unit_source": "custom"} if unit_source == "custom" else {}),
             **({"unit_text": unit_text} if unit_text else {}),
             **({"unit_space": False} if not unit_space else {}),
+            **({"show_sign": True} if raw.get("show_sign") is True else {}),
         }
     if kind == "bar":
         minimum = _number(raw.get("min", 0), "Minimum")
@@ -384,8 +485,135 @@ def _normalize_region(raw: Any) -> dict:
 
 def entity_ids(document: dict) -> set[str]:
     """Return the Home Assistant entities used by a saved layout."""
-    return {entity for region in document["regions"]
-            for entity in (region["entity"], *(rule.get("entity") for rule in region_rules(region))) if entity}
+    entities = {entity for region in document["regions"]
+                for entity in (region["entity"], region.get("secondary_entity"), *(rule.get("entity") for rule in region_rules(region))) if entity}
+    for page in document.get("pages", []):
+        entities.update(entity_ids(page))
+    if (rule := document.get("duration_when")) and rule["entity"]:
+        entities.add(rule["entity"])
+    if document.get("hide_when_zero"):
+        entities.add(document["hide_when_zero"])
+    if document.get("weather_entity"):
+        entities.add(document["weather_entity"])
+    return entities
+
+
+def _region_reading(region, reading, read_entity, read_attribute, series):
+    if region.get("attribute"):
+        reading = read_attribute(region["entity"], region["attribute"]) if read_attribute else None
+    if not reading:
+        return None
+    state, unit = reading
+    value = _rule_number(state)
+    if operation := region.get("operation"):
+        other = read_entity(region["secondary_entity"]) if region.get("secondary_entity") else None
+        other_value = _rule_number(other[0]) if other else None
+        if value is None or other_value is None or (operation == "divide" and other_value == 0):
+            return None
+        if operation in ("add", "subtract"):
+            other_value = convert(other_value, other[1], unit)
+            if other_value is None:
+                return None
+        if operation == "add":
+            value += other_value
+        elif operation == "subtract":
+            value -= other_value
+        elif operation == "multiply":
+            value *= other_value
+            unit = ""
+        else:
+            value /= other_value
+            unit = ""
+        state = f"{value:.12g}"
+    if (summary := region.get("summary")) and not region.get("attribute"):
+        details = series.get((region["entity"], 60 if summary == "trend" else 0), {})
+        if summary == "trend":
+            previous = next((value for value in details.get("values", [])[:-1] if value is not None), None)
+            return ("^" if value > previous else "v" if value < previous else "=", "") if value is not None and previous is not None else None
+        extremum = details.get("min" if summary == "daily_min" else "max")
+        if extremum is None and value is None:
+            return None
+        if value is None:
+            value = extremum
+        elif extremum is not None:
+            value = min(value, extremum) if summary == "daily_min" else max(value, extremum)
+        state = f"{value:.12g}"
+    return state, unit
+
+
+_AUTO_UNITS = {"W": ("W", 1), "kW": ("W", 1000),
+               "Wh": ("Wh", 1), "kWh": ("Wh", 1000)}
+
+
+def _scale_factor(region, reading):
+    """Express power and energy scales in W and Wh when auto units are enabled."""
+    if not region.get("unit_auto") or not reading:
+        return 1
+    return _AUTO_UNITS.get(reading[1], ("", 1))[1]
+
+
+def _display_reading(region, reading):
+    state, unit = reading
+    if target := region.get("display_unit"):
+        value = _rule_number(state)
+        scaled = convert(value, unit, target) if value is not None else None
+        return (f"{scaled:.12g}", target) if scaled is not None else ("—", "")
+    if region.get("unit_auto") and unit in _AUTO_UNITS and (value := _rule_number(state)) is not None:
+        base, factor = _AUTO_UNITS[unit]
+        value *= factor
+        state, unit = (f"{value / 1000:.12g}", "k" + base) if abs(value) >= 1000 else (f"{value:.12g}", base)
+    return state, unit
+
+
+def _scale_value(region, reading, value):
+    if not reading or value is None:
+        return None
+    if target := region.get("scale_unit"):
+        return convert(value, reading[1], target)
+    return value * _scale_factor(region, reading)
+
+
+def _reading_text(region, state, unit, decimals):
+    value = format_entity_number(state, decimals)[:240]
+    if (region.get("fit_text") and (region.get("unit_auto") or region.get("display_unit")) and "." in value
+            and NUMERIC_TEXT.fullmatch(value) and "e" not in value.lower()):
+        value = value.rstrip("0").rstrip(".")
+    if region.get("show_sign") and not value.startswith("+") and (number := _rule_number(value)) is not None and number > 0:
+        value = "+" + value
+    if region.get("unit_source") == "custom":
+        unit = region.get("unit_text", "")
+    if region["show_unit"] and unit:
+        separator = " " if value and region.get("unit_space", True) else ""
+        value += separator + unit[:24]
+    return " ".join(part for part in (region["text"], value) if part)
+
+
+def _split_reading(region, current, width, height):
+    if width < 32 or height < 14 or region["text"] or not region["show_unit"]:
+        return []
+    state, measured_unit = current
+    unit = region.get("unit_text", "") if region.get("unit_source") == "custom" else measured_unit[:24]
+    if not unit or text_size(unit, "small")[0] > width:
+        return []
+    value = _reading_text(region | {"show_unit": False}, state, "", region["decimals"])
+    fitted, font = fit_text(value, region["font"], width, height - 7)
+    if value != fitted:
+        return []
+    primary = raster_text(value, font, region["align"], width, height - 7)
+    suffix = raster_text(unit, "small", region["align"], width, 6)
+    suffix[1::2] = [row + height - 6 for row in suffix[1::2]]
+    return primary + suffix
+
+
+def _weather_overlay(document, read_entity):
+    effect = document.get("weather_effect")
+    if entity := document.get("weather_entity"):
+        reading = read_entity(entity)
+        state = reading[0] if reading else ""
+        active = {"rainy": "rain", "pouring": "rain", "hail": "rain", "snowy": "snow",
+                  "snowy-rainy": "snow", "lightning": "thunder", "lightning-rainy": "thunder"}.get(state)
+        return active if effect == "auto" or active == effect else None
+    return effect if effect != "auto" else None
 
 
 def _animation_image(width, height, frames):
@@ -435,7 +663,7 @@ def _background_image(scope, width, height, display):
 
 
 def build_payload(document: dict, read_entity: Callable[[str], tuple[str, str] | None],
-                  *, series=None, test: bool = False, display_settings=None) -> dict:
+                  *, series=None, test: bool = False, display_settings=None, read_attribute=None) -> dict:
     """Build a native pixel layout from a validated document and current entity values."""
     if not document["regions"]:
         raise InvalidLayout("Füge vor dem Test oder Veröffentlichen ein Element hinzu.")
@@ -461,7 +689,7 @@ def build_payload(document: dict, read_entity: Callable[[str], tuple[str, str] |
         return readings[entity]
 
     for region in document["regions"]:
-        reading = reading_for(region["entity"])
+        reading = _region_reading(region, reading_for(region["entity"]), reading_for, read_attribute, series or {})
         effects = {}
         for rule in region_rules(region):
             if compare_condition(rule, reading_for(rule.get("entity", region["entity"]))):
@@ -483,37 +711,60 @@ def build_payload(document: dict, read_entity: Callable[[str], tuple[str, str] |
         width, height = box[2:]
         content = {}
         if region["type"] == "text":
-            if stops and reading and (level := _rule_number(reading[0].strip())) is not None:
+            if stops and reading and (level := _scale_value(region, reading, _rule_number(reading[0]))) is not None:
                 item["color"] = gradient_color(stops, level)
             value = region["text"]
+            current = None
             if region["entity"]:
                 if reading is None or reading[0] in ("unknown", "unavailable", ""):
                     value = "—"
                 else:
-                    state, unit = reading
-                    formatted = format_entity_number(state, region.get("decimals"))[:240]
-                    if region.get("unit_source") == "custom":
-                        unit = region.get("unit_text", "")
-                    if region["show_unit"] and unit:
-                        separator = " " if formatted and region.get("unit_space", True) else ""
-                        formatted += separator + unit[:24]
-                    parts = [value, formatted]
-                    value = " ".join(part for part in parts if part)
-            if animation:
-                pixels = raster_text(value, region["font"], region["align"], width, height)
+                    current = _display_reading(region, reading)
+                    value = _reading_text(region, *current, region["decimals"])
+            preferred_font = region["font"]
+            font = preferred_font
+            stacked = []
+            if region.get("fit_text"):
+                scroll_text = region["scroll"] and not animation
+                fitted, font = fit_text(value, preferred_font, width, height, scroll=scroll_text)
+                if fitted != value and current and NUMERIC_TEXT.fullmatch(current[0].strip()):
+                    if not animation and not scroll_text:
+                        stacked = _split_reading(region, current, width, height)
+                    if not stacked:
+                        for precision in range((region["decimals"] if region["decimals"] is not None else 7) - 1, -1, -1):
+                            candidate = _reading_text(region, *current, precision)
+                            adjusted, candidate_font = fit_text(candidate, preferred_font, width, height)
+                            if adjusted == candidate:
+                                fitted, font = adjusted, candidate_font
+                                break
+                        else:
+                            # A clipped number can be mistaken for a valid reading.
+                            fitted, font = fit_text("—", preferred_font, width, height)
+                value = fitted
+            if stacked:
+                content = {"draw": [["pixels", item["color"], *stacked]]}
+            elif animation:
+                pixels = raster_text(value, font, region["align"], width, height)
                 if pixels:
                     mask = [None] * (width * height)
                     color = int(item["color"][1:], 16)
                     for x, y in zip(pixels[::2], pixels[1::2], strict=True):
                         mask[y * width + x] = color
                     content = {"icon": _animation_image(width, height, effect_frames(mask, animation))}
-            elif region["font"] in RASTER_FONTS:
-                pixels = raster_text(value, region["font"], region["align"], width, height)
+            elif preferred_font in RASTER_FONTS:
+                pixels = raster_text(value, font, region["align"], width, height)
                 if pixels:
                     content = {"draw": [["pixels", item["color"], *pixels]]}
             else:
-                content = {"text": value, "font": region["font"], "align": region["align"],
-                           "scroll": "loop" if region["scroll"] else "static", "textCase": "asTyped"}
+                scroll = region.get("scroll_mode", "loop") if region["scroll"] else "static"
+                if region["scroll"] and ("scroll_speed" in region or "scroll_hold" in region):
+                    scroll = {"mode": scroll}
+                    if "scroll_speed" in region:
+                        scroll["speed"] = region["scroll_speed"]
+                    if "scroll_hold" in region:
+                        scroll["holdMs"] = region["scroll_hold"]
+                content = {"text": value, "font": font, "align": region["align"],
+                           "scroll": scroll, "textCase": "asTyped"}
         elif region["type"] == "icon":
             bitmap = region["bitmap"]
             icon_options = {"tint": region.get("tint"), "size": region.get("icon_size", 0),
@@ -527,13 +778,32 @@ def build_payload(document: dict, read_entity: Callable[[str], tuple[str, str] |
                 content = {"draw": draw}
         elif region["type"] == "chart":
             history = (series or {}).get((region["entity"], region["window"]), {})
-            if draw := chart_draw_commands(region, history.get("values", []), stops, gamma=display["gamma"]):
+            if region["chart_type"] == "bar":
+                history = (series or {}).get((region["entity"], region["window"], bar_columns(region)), history)
+            values = history.get("values", [])
+            second = (series or {}).get((region.get("secondary_entity"), region["window"]), {}).get("values", [])
+            values = [_scale_value(region, reading, value) if reading else value for value in values]
+            if second and (other_reading := reading_for(region["secondary_entity"])):
+                second = [_scale_value(region, other_reading, value) for value in second]
+            chart = region
+            combined = [value for value in (*values, *second) if value is not None] if second else []
+            if combined and region["scale"] == "auto":
+                low, high = min(combined), max(combined)
+                chart = region | {"scale": "fixed", "min": low, "max": high}
+            draw = chart_draw_commands(chart, values, stops, gamma=display["gamma"])
+            if second:
+                draw.extend(chart_draw_commands(chart | {
+                    "color": chart.get("secondary_color", "#FFAE55"), "chart_type": "line",
+                }, second, None, gamma=display["gamma"]))
+            if draw:
                 content = {"draw": draw}
         elif region["type"] == "line":
             if not (background or background_gradient or animated_background):
                 content = {"draw": [["rectFill", 0, 0, width, height, region["color"]]]}
         else:
-            percent = progress_percent(reading, region["min"], region["max"]) if region["entity"] else region.get("fixed")
+            level = _scale_value(region, reading, _rule_number(reading[0])) if reading else None
+            scaled = (str(level), "") if level is not None else None
+            percent = progress_percent(scaled, region["min"], region["max"]) if region["entity"] else region.get("fixed")
             if percent is not None:
                 track = effects.get("track", background or region["track"])
                 if "track" in effects:
@@ -566,6 +836,8 @@ def build_payload(document: dict, read_entity: Callable[[str], tuple[str, str] |
     if not regions:
         regions.append({"id": "blank", "box": [0, 0, 1, 1], "draw": [["pixel", 0, 0, canvas_color]]})
     payload = {"layout": {"version": 1, "backgroundColor": canvas_color, "regions": regions}}
+    if overlay := _weather_overlay(document, reading_for):
+        payload["layout"]["overlay"] = overlay
     if test:
         return payload | {"durationMs": TEST_SECONDS * 1000, "wakeup": True, "stack": True}
     if document["duration"]:

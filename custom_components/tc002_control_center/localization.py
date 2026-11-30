@@ -41,10 +41,9 @@ def _translate_fields(data, fields):
     return data | {field: localize(data[field], "en") for field in fields if field in data}
 
 
-def _layout(file):
-    result = deepcopy(file)
-    result["document"] = _translate_fields(result["document"], ("name",))
-    for region in result["document"]["regions"]:
+def _translate_document(document):
+    document["name"] = localize(document["name"], "en")
+    for region in document["regions"]:
         if "text" in region:
             region["text"] = localize(region["text"], "en")
         if "bitmap" in region:
@@ -55,8 +54,28 @@ def _layout(file):
                 effects["text"] = localize(effects["text"], "en")
             if "bitmap" in effects:
                 effects["bitmap"]["name"] = localize(effects["bitmap"]["name"], "en")
+    for page in document.get("pages", []):
+        _translate_document(page)
+
+
+def _translate_examples(examples):
+    result = deepcopy(examples)
+    for example in result:
+        attributes = example.get("attributes", {})
+        if "media_title" in attributes:
+            attributes["media_title"] = localize(attributes["media_title"], "en")
+        if title := example.get("feeds", {}).get("tc002_calendar_summary"):
+            title["value"] = localize(title["value"], "en")
+    return result
+
+
+def _layout(file):
+    result = deepcopy(file)
+    _translate_document(result["document"])
     if "bindings" in result:
         result["bindings"] = [_translate_fields(binding, ("label",)) for binding in result["bindings"]]
+    if "examples" in result:
+        result["examples"] = _translate_examples(result["examples"])
     return result
 
 
@@ -70,7 +89,8 @@ def localize_panel_result(result, action, language, *, builtin_template=False, b
     if action == "layout_thumbnails":
         return {key: _layout(item) if key in builtin_keys else item for key, item in result.items()}
     if action == "layout_prepare" and builtin_template:
-        return result | {"file": _layout(result["file"])}
+        return result | {"file": _layout(result["file"]),
+                         **({"examples": _translate_examples(result["examples"])} if "examples" in result else {})}
     if action == "layout_export" and builtin_template:
         return _layout(result)
     if action == "native_prepare":

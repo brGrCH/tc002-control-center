@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.4
+
+- **Template library.** Start with 43 bundled layouts, including room climate with separate temperature and humidity gauges, indoor air and ventilation, solar surplus and soil moisture. Preview each page and check the selected entities before opening an editable draft. Ready-made apps include hourly weather, now playing and next waste collection.
+- **52 × 16 pixel editor.** Use up to eight pages in one rotation slot. Bind entity attributes, combine two readings with compatible units, and show trends, daily minima and maxima or two chart series. Set scrolling behaviour, weather effects and shared colours. Bundled layouts leave at least one free pixel between text and icons, gauges or charts.
+- **Icons and readings.** Browse original offline artwork and animations in 8 and 12 pixels, with 6-pixel presets for simple status marks. Power charts preserve short peaks, large readings stay legible and timed calendar countdowns handle midnight.
+- **Notifications and timing.** Set urgency, multiple conditions, hold time, cooldown, separate clear thresholds and all-clear text. Adjust an app’s duration by condition and schedule speaker or notification volume. Weekly schedules accept up to 128 rules.
+- **Buttons, dial and automations.** Save button profiles, run action sequences and use the dial as a kitchen timer. Home Assistant activity identifies the clock as the source of button and dial actions. Use Control Center switches and status entities in automations, or open the firmware interface from diagnostics.
+- **Sharing and documentation.** Export an app with selected visibility, notification and indicator rules. Review entity mappings before importing. The English and German guides start with Marketplace search, with installation from a GitHub link as an alternative.
+
+This updates 0.5.2. Export a Control Center backup before updating, then install the update and restart Home Assistant. Keep the existing configuration entry. The integration supports one Ulanzi TC002 with AWTRIX NG 1.2.3 or later and Home Assistant Core 2026.11.2 or later.
+
 ## 0.5.2
 
 - **Marketplace setup.** Choose **Set up** after installing. When the broker announces a single TC002, the dialog fills in its address and MQTT prefix. Manual entry remains available, including when Home Assistant already has a separate discovery confirmation open for the clock.

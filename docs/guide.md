@@ -14,9 +14,11 @@ Drag an element to move it or drag its edges and corners to resize it. The front
 
 Select a sensor by name or ID. Numeric text supports automatic precision or 0–6 decimal places, the sensor's unit or a custom unit, and an optional space. A gradient interpolates between two or three thresholds. Up to twelve ordered rules can change text, icon, visibility, colour or animation. For each property, the first matching rule wins. App and element backgrounds can blink, change colour or move a gradient.
 
-Charts use Recorder history over 1, 6 or 24 hours. Choose a line or columns, a fixed or automatic range, line or column width, spacing and a colour gradient. Gaps in the history stay visible. The TC002 palette offers backgrounds and accents for low brightness. Use the clock test to judge colours at the brightness you actually use.
+Charts use Recorder history over 1, 6 or 24 hours. Choose a line to show changes over time or columns to show the highest reading in each interval. Gaps in the history stay visible. The TC002 palette offers backgrounds and accents for low brightness. Use the clock test to judge colours at the brightness you actually use.
 
 ## Icons, fonts and templates
+
+Open **Templates** to choose a layout, assign entities and preview each page. Hourly weather needs a weather entity that supports hourly forecasts. Now playing needs a media player, and next waste collection uses a calendar. Add up to eight pages in the editor to keep several readings in the same rotation slot.
 
 Use the offline library, search Iconify or import PNG, JPEG, WebP or GIF files. Place an icon horizontally and vertically within its box. Fixed 6, 8 and 12 px sizes keep the artwork crisp when you resize the box. The icon designer supports a 6, 8, 12 or 16 px grid and animations of up to 16 frames. GIF import uses a still frame when the browser cannot decode the animation.
 

@@ -570,6 +570,7 @@ input[type="checkbox"]{accent-color:var(--accent)}
 .plan-rule-footer button{margin-left:auto;color:var(--warn)}
 .plan-empty{padding:4px 0}
 .timing-card>.form{grid-template-columns:1fr;margin-top:12px}
+.icon-library-size{width:max-content;margin-top:6px}
 .icon-categories{margin:8px 0;width:auto}
 .icon-categories button{font-weight:500;min-height:32px;padding:5px 8px}
 .icon-tile{position:relative}
@@ -810,6 +811,29 @@ input[type="checkbox"]{accent-color:var(--accent)}
   background:#0f1318;border:1px solid #566577;padding:5px;border-radius:7px}
 .template-gallery .template-preview canvas{width:100%;height:auto}
 .template-gallery .template-open{grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere}
+.template-gallery .template-description{min-height:0}
+.layout-preview-pages{margin-block:8px}
+.layout-preview-info:empty,#icon-message:empty{display:none}
+.icon-search:has(.icon-sources){display:flex;flex-wrap:wrap;align-items:start;gap:8px}
+.icon-search .search-box{flex:1 1 160px;margin:0}
+.icon-search .search-box input{width:100%;min-width:0}
+.icon-sources,.icon-category-filter{max-width:100%}
+.icon-sources summary,.icon-category-filter summary{cursor:pointer;padding:6px 9px;border:1px solid var(--line);border-radius:8px}
+.icon-sources[open]{flex-basis:100%}
+.icon-sources .section-buttons,.icon-category-filter .icon-categories{margin-block:7px}
+.icon-library-tools{display:flex;flex-wrap:wrap;align-items:start;gap:8px;margin-block:8px}
+.icon-library-tools .icon-library-size{margin:0}
+.icon-category-filter[open]{flex-basis:100%;order:1}
+#icon-count{display:block;margin-block:3px 6px;color:var(--muted)}
+.app-tile-status button.tile-schedule{text-align:left;padding:3px 7px;min-height:28px;width:fit-content;white-space:normal}
+.condition-summary{margin:0;padding:7px 10px;background:var(--inset);border-radius:8px}
+.input-step-results{margin:4px 0;padding-inline-start:19px;font-size:12px}
+@media(max-width:520px){
+  .shell:has(#content>.editor)>.tabs{display:flex;flex-wrap:nowrap;overflow-x:auto;padding-block-end:3px}
+  .shell:has(#content>.editor)>.tabs>*{flex:none}
+  .shell:has(#content>.editor) .editor-nav>button,.shell:has(#content>.editor) .editor-nav .compact-editor-jumps button{min-height:34px}
+  .template-gallery section{margin-top:8px}
+}
 .icon-create{margin-block:8px}
 .panel-dialog:has(.icon-designer){width:min(860px,calc(100vw - 24px))}
 .icon-designer>.section-heading{margin-bottom:13px;flex-wrap:wrap}

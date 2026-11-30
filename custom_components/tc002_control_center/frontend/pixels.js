@@ -1,6 +1,7 @@
 import { PREVIEW_FONTS } from "./preview-fonts.js";
+import { convertMeasurement } from "./measurement-units.js";
 import { numericState, resolveRules } from "./region-rules.js";
-import { alternateFrame, backgroundColor, chartKey, drawBackground, drawChart, drawProgressGradient, gradientColor, gradientStops } from "./charts.js";
+import { alternateFrame, backgroundColor, chartKey, drawBackground, drawChart, drawProgressGradient, gradientColor, gradientStops, regionChartKey } from "./charts.js";
 
 export const WIDTH = 52;
 export const HEIGHT = 16;
@@ -31,15 +32,115 @@ export function formatEntityNumber(value, decimals) {
   return prefix + (decimals === 0 ? units : `${units.slice(0, -decimals)}.${units.slice(-decimals)}`);
 }
 
-export function formatReadingText(region, reading) {
-  let value = Array.from(formatEntityNumber(reading.state, region.decimals)).slice(0, 240).join("");
+const autoUnits = { W: ["W", 1], kW: ["W", 1000], Wh: ["Wh", 1], kWh: ["Wh", 1000] };
+const scaleFactor = (region, reading) => region.unit_auto && autoUnits[reading?.attributes?.unit_of_measurement]?.[1] || 1;
+const scaleValue = (region, reading, value) => region.scale_unit
+  ? convertMeasurement(value, reading?.attributes?.unit_of_measurement || "", region.scale_unit)
+  : value * scaleFactor(region, reading);
+
+export function formatReadingText(region, reading, decimals = region.decimals) {
+  let { state } = reading;
+  let unit = String(reading.attributes?.unit_of_measurement || "");
+  if (region.display_unit) {
+    const converted = numericState.test(state.trim()) ? convertMeasurement(Number(state), unit, region.display_unit) : NaN;
+    if (!Number.isFinite(converted)) return "—";
+    state = String(Number(converted.toPrecision(12)));
+    unit = region.display_unit;
+  } else if (region.unit_auto && Object.hasOwn(autoUnits, unit) && numericState.test(state.trim())) {
+    const [base, factor] = autoUnits[unit];
+    const scaled = Number(state) * factor;
+    unit = Math.abs(scaled) >= 1000 ? "k" + base : base;
+    state = String(Number((Math.abs(scaled) >= 1000 ? scaled / 1000 : scaled).toPrecision(12)));
+  }
+  let value = Array.from(formatEntityNumber(state, decimals)).slice(0, 240).join("");
+  if (region.fit_text && (region.unit_auto || region.display_unit) && value.includes(".") && numericState.test(value) && !/[eE]/.test(value)) {
+    value = value.replace(/0+$/, "").replace(/\.$/, "");
+  }
+  if (region.show_sign && !value.startsWith("+") && numericState.test(value) && Number(value) > 0) value = "+" + value;
   if (region.show_unit !== false) {
     const suffix = region.unit_source === "custom" ? (region.unit_text ?? "").trim() :
-      String(reading.attributes?.unit_of_measurement || "");
-    const unit = Array.from(suffix).slice(0, 24).join("");
-    if (unit) value += (value && region.unit_space !== false ? " " : "") + unit;
+      unit;
+    const displayUnit = Array.from(suffix).slice(0, 24).join("");
+    if (displayUnit) value += (value && region.unit_space !== false ? " " : "") + displayUnit;
   }
   return [region.text, value].filter(Boolean).join(" ");
+}
+
+function regionReading(region, states, series) {
+  const reading = states[region.entity];
+  if (!reading) return null;
+  let { state } = reading;
+  const attributes = reading.attributes || {};
+  let unit = attributes.unit_of_measurement || "";
+  if (region.attribute) {
+    if (region.attribute.startsWith("tc002_")) {
+      const data = series.get(chartKey(region.entity, region.attribute))?.data;
+      if (!data || data.value == null) return null;
+      state = String(data.value);
+      unit = data.unit || "";
+    } else {
+      const key = region.attribute;
+      const value = key === "media_title" && !attributes[key] ? attributes.media_channel : attributes[key];
+      if (value === null || value === undefined || typeof value === "object") return null;
+      state = String(value);
+      const field = { temperature: "temperature_unit", apparent_temperature: "temperature_unit",
+        wind_speed: "wind_speed_unit", pressure: "pressure_unit", visibility: "visibility_unit" }[key] || key + "_unit";
+      unit = ["humidity", "battery_level", "precipitation_probability"].includes(key) ? "%" : attributes[field] || "";
+    }
+  }
+  const numeric = (raw) => typeof raw === "string" && numericState.test(raw.trim()) ? Number(raw) : NaN;
+  const formatted = (number) => String(Number(number.toPrecision(12)));
+  let value = numeric(state);
+  if (region.operation) {
+    const secondary = states[region.secondary_entity];
+    let other = numeric(secondary?.state);
+    if (region.operation === "add" || region.operation === "subtract") {
+      other = convertMeasurement(other, secondary?.attributes?.unit_of_measurement || "", unit);
+    }
+    if (!Number.isFinite(value) || !Number.isFinite(other) || (region.operation === "divide" && other === 0)) return null;
+    if (region.operation === "add") value += other;
+    if (region.operation === "subtract") value -= other;
+    if (region.operation === "multiply") { value *= other; unit = ""; }
+    if (region.operation === "divide") { value /= other; unit = ""; }
+    if (!Number.isFinite(value)) return null;
+    state = formatted(value);
+  }
+  if (region.summary && !region.attribute) {
+    const data = series.get(chartKey(region.entity, region.summary === "trend" ? 60 : 0))?.data;
+    if (region.summary === "trend") {
+      const previous = data?.values?.slice(0, -1).find(Number.isFinite);
+      if (!Number.isFinite(value) || previous === undefined) return null;
+      return { state: value > previous ? "^" : value < previous ? "v" : "=", attributes: {} };
+    }
+    const isMin = region.summary === "daily_min";
+    const summary = data?.[isMin ? "min" : "max"];
+    if (!Number.isFinite(value) && summary === undefined) return null;
+    if (!Number.isFinite(value)) value = summary;
+    else if (Number.isFinite(summary)) value = isMin ? Math.min(value, summary) : Math.max(value, summary);
+    state = formatted(value);
+  }
+  return { state, attributes: { unit_of_measurement: unit } };
+}
+
+function paintWeather(context, draft, states, now) {
+  const weather = states[draft.weather_entity]?.state;
+  const suggested = { rainy: "rain", pouring: "rain", hail: "rain", snowy: "snow", "snowy-rainy": "snow",
+    lightning: "thunder", "lightning-rainy": "thunder" }[weather];
+  const effect = draft.weather_entity ? (draft.weather_effect === "auto" || draft.weather_effect === suggested ? suggested : "") :
+    draft.weather_effect;
+  if (!effect || effect === "auto") return;
+  const snow = effect === "snow";
+  const tick = Math.floor(now / (snow ? 210 : 95));
+  context.fillStyle = snow ? "#BACBDA" : "#496A9D";
+  for (let index = 0; index < (snow ? 12 : 9); index++) {
+    const y = (index * 7 + tick) % HEIGHT;
+    const x = (index * 19 + Math.floor((index * 7 + tick) / HEIGHT) * 13 + (snow ? tick >> 2 : y)) % WIDTH;
+    context.fillRect(x, y, 1, snow ? 1 : 2);
+  }
+  if (effect === "thunder" && tick % 35 === 34) {
+    context.fillStyle = "#D5DEFF";
+    [[42, 1, 2, 3], [40, 4, 4, 1], [40, 5, 1, 3], [39, 8, 1, 2]].forEach((box) => context.fillRect(...box));
+  }
 }
 
 function aligned(align, origin, available, used) {
@@ -69,6 +170,38 @@ function measureText(value, font, scale) {
   return { glyphs, advance: advance * scale, left, right, top, bottom, scale };
 }
 
+const fitFonts = [
+  "chunky-display-16", "chunky-display-14", "chunky-display-12", "chunky-display-10",
+  "matrix-chunky8x6", "matrix-light8x6", "matrix-chunky8x", "matrix-light8x",
+  "matrix-chunky8", "matrix-light8", "large", "matrix-chunky6x", "matrix-light6x",
+  "matrix-chunky6", "matrix-light6", "small",
+];
+
+function textMetrics(value, font) {
+  const raster = rasterFonts[font];
+  return measureText(value, PREVIEW_FONTS[raster || font] ?? PREVIEW_FONTS["matrix-light6"], raster ? 2 : 1);
+}
+
+export function fitText(value, preferred, width, height, scroll) {
+  scroll = scroll && !rasterFonts[preferred];
+  const fits = (metrics, allowScroll = false) => metrics.left === null ||
+    (metrics.bottom - metrics.top + 1 <= height && (allowScroll || metrics.right - metrics.left + 1 <= width));
+  for (const font of fitFonts.slice(Math.max(0, fitFonts.indexOf(preferred)))) {
+    const metrics = textMetrics(value, font);
+    if (fits(metrics, scroll)) return { value, font, metrics };
+  }
+  const characters = [...value].slice(0, width);
+  for (let count = characters.length; count > 0; count--) {
+    const shortened = characters.slice(0, count).join("").trimEnd() + "...";
+    const metrics = textMetrics(shortened, "small");
+    if (fits(metrics)) return { value: shortened, font: "small", metrics };
+  }
+  for (const mark of ["...", ".", ""]) {
+    const metrics = textMetrics(mark, "small");
+    if (fits(metrics)) return { value: mark, font: "small", metrics };
+  }
+}
+
 function paintText(context, region, metrics, scroll, now, scrollStarts, signature) {
   if (metrics.left === null) return;
   const [x, y, width, height] = region.box;
@@ -86,10 +219,26 @@ function paintText(context, region, metrics, scroll, now, scrollStarts, signatur
     const started = previous?.signature === signature ? previous.started : now;
     if (started === now) scrollStarts.set(region.id, { signature, started });
     if (scroll.speed > 0) {
-      period = Math.max(1, metrics.advance + scroll.gap);
-      const elapsed = Math.max(0, now - started - (offscreen ? 0 : scroll.holdMs));
-      const travelled = elapsed * (scroll.speed / 4.8) / 1000;
-      origin = Math.floor(origin + (movingLeft ? -1 : 1) * (travelled % period));
+      const distance = Math.abs(near - far);
+      const speed = scroll.speed / 4800;
+      const duration = distance / speed;
+      if (scroll.mode === "bounce") {
+        const cycle = 2 * (duration + scroll.holdMs);
+        const elapsed = cycle ? (now - started) % cycle : 0;
+        const first = Math.max(0, Math.min(distance, (elapsed - scroll.holdMs) * speed));
+        const second = Math.max(0, Math.min(distance, (elapsed - duration - 2 * scroll.holdMs) * speed));
+        origin = Math.floor((movingLeft ? near : far) + (movingLeft ? -1 : 1) * (first - second));
+      } else if (scroll.mode === "wrap") {
+        const length = offscreen ? width + metrics.advance : metrics.advance;
+        const pause = offscreen ? 0 : scroll.holdMs;
+        const elapsed = (now - started) % (pause + length / speed);
+        origin = Math.floor(origin + (movingLeft ? -1 : 1) * Math.max(0, elapsed - pause) * speed);
+      } else {
+        period = Math.max(1, metrics.advance + scroll.gap);
+        const elapsed = Math.max(0, now - started - (offscreen ? 0 : scroll.holdMs));
+        const travelled = elapsed * speed;
+        origin = Math.floor(origin + (movingLeft ? -1 : 1) * (travelled % period));
+      }
     }
   } else {
     scrollStarts.delete(region.id);
@@ -188,13 +337,13 @@ export function drawIconBitmap(context, bitmap, [x, y, boxWidth, boxHeight], tin
 
 export function drawDraft(canvas, draft, states, now, scrollSettings = {}, scrollStarts = new Map(), series = new Map(), displayColors = {}) {
   const context = canvas.getContext("2d");
-  const scroll = { ...defaultScroll, ...scrollSettings };
+  const commonScroll = { ...defaultScroll, ...scrollSettings };
   const wholeScreen = [0, 0, WIDTH, HEIGHT];
   context.fillStyle = "#000000";
   context.fillRect(...wholeScreen);
   drawBackground(context, wholeScreen, draft.background_gradient, draft.background, displayColors, draft.background_animation, now);
   for (let region of draft.regions) {
-    const reading = states[region.entity];
+    const reading = regionReading(region, states, series);
     const { effects } = resolveRules(region, states);
     if (effects.hide) continue;
     region = { ...region, ...effects };
@@ -219,11 +368,28 @@ export function drawDraft(canvas, draft, states, now, scrollSettings = {}, scrol
       continue;
     }
     if (region.type === "chart") {
-      drawChart(context, region, series.get(chartKey(region.entity, region.window))?.data, gradient, displayColors.gamma ?? 1.9);
+      const history = (entity) => {
+        const data = (series.get(regionChartKey(region, entity)) ?? series.get(chartKey(entity, region.window)))?.data;
+        return data?.values && states[entity] ? { ...data, values: data.values.map((value) => {
+          const scaled = Number.isFinite(value) ? scaleValue(region, states[entity], value) : NaN;
+          return Number.isFinite(scaled) ? scaled : null;
+        }) } : data;
+      };
+      const first = history(region.entity);
+      const second = region.secondary_entity && history(region.secondary_entity);
+      let chart = region;
+      if (second?.values?.length && region.scale === "auto") {
+        const values = [...(first?.values || []), ...second.values].filter(Number.isFinite);
+        if (values.length) chart = { ...region, scale: "fixed", min: Math.min(...values), max: Math.max(...values) };
+      }
+      drawChart(context, chart, first, gradient, displayColors.gamma ?? 1.9);
+      if (second) drawChart(context, { ...chart, chart_type: "line", color: region.secondary_color || "#FFAE55" },
+        second, null, displayColors.gamma ?? 1.9);
       continue;
     }
     const valid = reading && !["unknown", "unavailable", ""].includes(reading.state);
-    const number = valid && numericState.test(reading.state.trim()) ? Number(reading.state) : NaN;
+    const numeric = valid && numericState.test(reading.state.trim());
+    const number = numeric ? scaleValue(region, reading, Number(reading.state)) : NaN;
     if (region.type === "bar") {
       const percent = region.entity && Number.isFinite(number) && region.max > region.min ?
         Math.round(100 * Math.max(0, Math.min(1, (number - region.min) / (region.max - region.min)))) :
@@ -244,12 +410,40 @@ export function drawDraft(canvas, draft, states, now, scrollSettings = {}, scrol
     if (gradient && Number.isFinite(number)) region.color = gradientColor(gradient, number);
     if (animation) region.scroll = false;
     if (alternate && animation.mode === "color") region.color = animation.color;
-    const scaled = rasterFonts[region.font];
-    const font = PREVIEW_FONTS[scaled || region.font] ?? PREVIEW_FONTS["matrix-light6"];
-    const metrics = measureText(value, font, scaled ? 2 : 1);
-    const signature = JSON.stringify([value, region.font, region.box, scroll]);
-    paintText(context, region, metrics, scroll, now, scrollStarts, signature);
+    let fitted = region.fit_text ? fitText(value, region.font, width, height, region.scroll) :
+      { value, font: region.font, metrics: textMetrics(value, region.font) };
+    if (fitted.value !== value && region.entity && numeric) {
+      if (!animation && !region.scroll && !region.text && region.show_unit !== false && width >= 32 && height >= 14) {
+        const unit = region.unit_source === "custom" ? region.unit_text : region.display_unit ||
+          (region.unit_auto && Object.hasOwn(autoUnits, reading.attributes.unit_of_measurement)
+            ? (Math.abs(Number(reading.state) * scaleFactor(region, reading)) >= 1000 ? "k" : "") +
+              autoUnits[reading.attributes.unit_of_measurement][0] : reading.attributes.unit_of_measurement);
+        const primary = formatReadingText({ ...region, show_unit: false }, reading);
+        const primaryFit = fitText(primary, region.font, width, height - 7, false);
+        const suffix = unit && fitText(String(unit).slice(0, 24), "small", width, 6, false);
+        if (suffix && primaryFit.value === primary && suffix.value === String(unit).slice(0, 24)) {
+          paintText(context, { ...region, box: [x, y, width, height - 7] }, primaryFit.metrics, commonScroll, now, scrollStarts, "");
+          paintText(context, { ...region, box: [x, y + height - 6, width, 6] }, suffix.metrics, commonScroll, now, scrollStarts, "");
+          continue;
+        }
+      }
+      fitted = fitText("—", region.font, width, height, false);
+      for (let precision = (region.decimals ?? 7) - 1; precision >= 0; precision--) {
+        const candidate = formatReadingText(region, reading, precision);
+        const adjusted = fitText(candidate, region.font, width, height, false);
+        if (adjusted.value === candidate) {
+          fitted = adjusted;
+          break;
+        }
+      }
+    }
+    if (rasterFonts[region.font]) region.scroll = false;
+    const scroll = { ...commonScroll, mode: region.scroll_mode || "loop",
+      speed: region.scroll_speed ?? commonScroll.speed, holdMs: region.scroll_hold ?? commonScroll.holdMs };
+    const signature = JSON.stringify([fitted.value, fitted.font, region.box, scroll]);
+    paintText(context, region, fitted.metrics, scroll, now, scrollStarts, signature);
   }
+  paintWeather(context, draft, states, now);
 }
 
 export function drawClock(canvas, frame) {

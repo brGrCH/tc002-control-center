@@ -7,8 +7,9 @@ import logging
 from time import monotonic
 
 from homeassistant.components.recorder import get_instance, history
+from homeassistant.util import dt as dt_util
 
-from .charts import sample_states
+from .charts import _finite_state, peak_states, sample_states
 
 _CACHE_SECONDS = 60
 _CACHE_LIMIT = 128
@@ -16,12 +17,37 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _read_windows(hass, keys, end):
-    maximum = max(window for _, window in keys)
+    maximum = max(key[1] for key in keys)
+    midnight = dt_util.as_local(end).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    start = end - timedelta(minutes=maximum)
+    if any(key[1] == 0 for key in keys):
+        start = min(start, midnight)
     rows = history.get_significant_states(
-        hass, end - timedelta(minutes=maximum), end,
-        list(dict.fromkeys(entity for entity, _ in keys)), no_attributes=True,
+        hass, start, end,
+        list(dict.fromkeys(key[0] for key in keys)), no_attributes=True,
     )
-    return {key: sample_states(rows.get(key[0], ()), end.timestamp(), key[1]) for key in keys}
+    summaries = {}
+    for key in keys:
+        entity, window, *columns = key
+        recorded = rows.get(entity, ())
+        if window:
+            values = (list(peak_states(recorded, end.timestamp(), window, columns[0])) if columns
+                      else sample_states(recorded, end.timestamp(), window))
+            summaries[key] = {"values": values}
+            continue
+        boundary = midnight.timestamp()
+        previous = None
+        values = []
+        for row in recorded:
+            value = _finite_state(row.state)
+            if row.last_updated_timestamp < boundary:
+                previous = value
+            elif value is not None:
+                values.append(value)
+        if previous is not None:
+            values.append(previous)
+        summaries[entity, window] = {"min": min(values), "max": max(values)} if values else {}
+    return summaries
 
 
 class ChartHistory:
@@ -64,9 +90,10 @@ class ChartHistory:
                 _LOGGER.debug("Could not query Recorder for TC002 charts", exc_info=True)
         expiry = monotonic() + (_CACHE_SECONDS if status in ("ready", "no_recorder") else 15)
         for key in keys:
-            series = values.get(key, [])
-            has_values = any(value is not None for value in series)
+            data = values.get(key, {})
+            series = data.get("values", [])
+            has_values = "min" in data or any(value is not None for value in series)
             self._cache[key] = (expiry, {
                 "status": status if status != "ready" or has_values else "empty",
-                "values": series if has_values else [],
+                **data, "values": series if has_values else [],
             })

@@ -3,7 +3,10 @@
 from decimal import Decimal, InvalidOperation
 import re
 
-from .model import ENTITY_ID, IDENTIFIER, InvalidLayout, NUMERIC_TEXT, UNIT_FORMAT_FIELDS, normalize_document
+from .model import (
+    ENTITY_ID, IDENTIFIER, InvalidLayout, NUMERIC_TEXT, UNIT_FORMAT_FIELDS, compare_condition,
+    normalize_comparison, normalize_document,
+)
 from .schedule import InvalidSchedule, normalize_window, within_windows
 
 SLICE_SECONDS = 5
@@ -146,11 +149,36 @@ def normalize_warning(raw):
         raise InvalidLayout("Aktiviere die Anzeige oder wähle einen Ton für die Benachrichtigung.")
     if display["mode"] != "off" and not document["regions"]:
         raise InvalidLayout("Füge der Anzeige der Benachrichtigung mindestens ein Element hinzu.")
+    delays = {field: raw.get(field, 0) for field in ("hold_seconds", "cooldown")}
+    if any(type(value) is not int or not 0 <= value <= 86400 for value in delays.values()):
+        raise InvalidLayout("Gib für Mindestdauer und Sperrzeit 0 bis 86400 Sekunden ein.")
+    clear = raw.get("clear_threshold", "")
+    if not isinstance(clear, str) or len(clear) > 120:
+        raise InvalidLayout("Gib einen gültigen Wert zum Ausschalten ein.")
+    clear = clear.strip()
+    if clear:
+        if operator == "equals" or not NUMERIC_TEXT.fullmatch(clear):
+            raise InvalidLayout("Eine Ausschaltschwelle braucht einen Zahlenvergleich.")
+        if (Decimal(clear) >= Decimal(threshold) if operator == "above" else Decimal(clear) <= Decimal(threshold)):
+            raise InvalidLayout("Die Ausschaltschwelle muss auf der anderen Seite der Einschaltschwelle liegen.")
+    extra = raw.get("conditions", [])
+    match = raw.get("match", "all")
+    if not isinstance(extra, list) or len(extra) > 5 or match not in ("all", "any"):
+        raise InvalidLayout("Wähle bis zu sechs Bedingungen für die Benachrichtigung.")
+    conditions = [normalize_comparison(item) | {"entity": _warning_entity(item.get("entity"))} for item in extra]
+    urgent, clear_message = raw.get("urgent", False), raw.get("clear_message", "")
+    if type(urgent) is not bool or not isinstance(clear_message, str) or len(clear_message.encode("utf-8")) > 120:
+        raise InvalidLayout("Die Priorität oder der Entwarnungstext ist ungültig.")
     return {"id": key, "entity": entity, "operator": operator, "threshold": threshold, "end": end,
             "sound": sound, "display_timing": display, "sound_timing": audio,
             **({"speech": speech} if speech else {}),
             "seconds": seconds, "enabled": raw["enabled"], "wake": raw["wake"],
-            "layout": document, "layout_follows_trigger": follows_trigger}
+            "layout": document, "layout_follows_trigger": follows_trigger,
+            **{field: value for field, value in delays.items() if value},
+            **({"clear_threshold": clear} if clear else {}),
+            **({"match": match, "conditions": conditions} if conditions else {}),
+            **({"urgent": True} if urgent else {}),
+            **({"clear_message": clear_message.strip()} if clear_message.strip() else {})}
 
 
 def condition(warning, reading):
@@ -169,16 +197,42 @@ def condition(warning, reading):
     return value > limit if warning["operator"] == "above" else value < limit
 
 
-def evaluate(warning, previous, reading, now):
+def evaluate(warning, previous, reading, now, *, read_entity=None):
     """Retain the activation until its selected end and rearm on a reliable clear."""
     if not warning["enabled"]:
         return {}
     matches = condition(warning, reading)
     status = dict(previous)
-    if matches is False and (status.get("ended") or warning["end"] == "condition"):
-        return {}
-    if matches is True and not status:
-        status = {"started": now}
-    if status and not status.get("ended") and warning["end"] == "duration" and now >= status["started"] + warning["seconds"]:
-        return {} if matches is False else status | {"ended": True}
+    started = status.get("started")
+    clear = warning.get("clear_threshold")
+    if started is not None and clear:
+        inverse = "below" if warning["operator"] == "above" else "above"
+        cleared = condition({"operator": inverse, "threshold": clear}, reading)
+        matches = None if cleared is None else not cleared
+    if extra := warning.get("conditions"):
+        values = [matches, *(compare_condition(item, read_entity(item["entity"]) if read_entity else None) for item in extra)]
+        decisive = warning["match"] == "any"
+        matches = decisive if decisive in values else None if None in values else not decisive
+
+    expired = started is not None and warning["end"] == "duration" and now >= started + warning["seconds"]
+    if started is not None:
+        if matches is False and (status.get("ended") or warning["end"] == "condition" or clear or expired):
+            status = {"cooldown_until": started + warning["cooldown"]} if warning.get("cooldown") and started + warning["cooldown"] > now else {}
+            if warning.get("clear_message"):
+                status["cleared_at"] = now
+            return status
+        return status | {"ended": True} if expired else status
+
+    if status.get("cooldown_until", 0) <= now:
+        status.pop("cooldown_until", None)
+    if status.get("cleared_at", 0) + 30 <= now:
+        status.pop("cleared_at", None)
+    if matches is not True:
+        status.pop("matching_since", None)
+        return status
+    if hold := warning.get("hold_seconds", 0):
+        if now < status.setdefault("matching_since", now) + hold:
+            return status
+    if "cooldown_until" not in status:
+        return {"started": now}
     return status

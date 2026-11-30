@@ -1,5 +1,5 @@
 import { onLanguageChange, tr } from "./i18n.js";
-import { entityField } from "./entity-fields.js";
+import { stateOptions, entityField } from "./entity-fields.js";
 import { iconButton, uiIcon } from "./ui.js";
 
 export let volumeControls;
@@ -69,7 +69,7 @@ export function newVisibilityCondition() {
   return { entity: "", operator: "equals", threshold: "" };
 }
 
-export function visibilityRuleFields(rule, escape) {
+export function visibilityRuleFields(rule, escape, states = {}) {
   const option = (value, label, current) => `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`;
   const mode = `<label>${tr("Wann ist die App sichtbar?")}
     <select data-app-visibility-field="mode">
@@ -91,8 +91,9 @@ export function visibilityRuleFields(rule, escape) {
         <label>${tr("Vergleich")}<select data-app-visibility-field="operator">${Object.entries(visibilityOperators)
           .map(([value, label]) => option(value, label, condition.operator)).join("")}</select></label>
         <label>${numeric ? tr("Schwellenwert") : tr("Zustand")}<input data-app-visibility-field="threshold" maxlength="120"
-          ${numeric ? `inputmode="decimal" placeholder="${tr("z. B. 1200")}"` : `list="visibility-values" placeholder="${tr("z. B. on")}"`}
+          ${numeric ? `inputmode="decimal" placeholder="${tr("z. B. 1200")}"` : `list="visibility-values-${index}" placeholder="${tr("z. B. on")}"`}
           value="${escape(condition.threshold)}"></label>
+        ${numeric ? "" : `<datalist id="visibility-values-${index}">${stateOptions(condition.entity, states[condition.entity], escape)}</datalist>`}
       </div>
     </fieldset>`;
   }).join("");
@@ -100,7 +101,6 @@ export function visibilityRuleFields(rule, escape) {
     ${rule.conditions.length > 1 ? `<label>${tr("Bedingungen verknüpfen")}<select data-app-visibility-field="match">
       ${option("all", tr("Alle müssen zutreffen (UND)"), rule.match)}${option("any", tr("Mindestens eine muss zutreffen (ODER)"), rule.match)}
     </select></label>` : ""}
-    <datalist id="visibility-values"><option value="on">${tr("Ein")}</option><option value="off">${tr("Aus")}</option></datalist>
     ${rows}
     <div><button class="with-icon" data-action="app-times-condition-add" ${rule.conditions.length >= 6 ? "disabled" : ""}>
       ${uiIcon("plus", "+")} ${tr("Bedingung hinzufügen")}</button></div>

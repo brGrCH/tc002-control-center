@@ -6,15 +6,15 @@ Gestalte aus deinen Home-Assistant-Messwerten Pixel-Apps für den Ulanzi TC002 m
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="images/templates-de.png">
-  <img src="images/templates-de.gif" alt="Drei Anzeigen mit 52 × 16 Pixeln zeigen den farbigen CO₂-Verlauf, Temperatur und Luftfeuchte mit eigenen Balken sowie ein Akku-Icon, das sich beim Laden füllt.">
+  <img src="images/templates-de.gif" alt="Drei Anzeigen mit 52 × 16 Pixeln zeigen den CO₂-Verlauf, Raumtemperatur und Luftfeuchte mit eigenen Skalen sowie Solarleistung und Akkuladung.">
 </picture>
 
-Drei der 40 mitgelieferten Vorlagen, hier mit Beispielwerten im Pixelraster des TC002 (52 × 16 Pixel).
+Drei der 43 mitgelieferten Vorlagen mit Beispielwerten im 52 × 16-Pixelraster des TC002.
 
 ## Funktionen im Überblick
 
 - **Livebild und Rotation.** Sieh, welche App gerade läuft. Ziehe Kacheln in die gewünschte Reihenfolge, ändere die Anzeigedauer oder blende Apps nach Wochentag, Uhrzeit und Sensorzustand ein und aus.
-- **Pixel-Editor.** Starte mit einer Vorlage oder einem leeren Raster von 52 × 16 Pixeln. Kombiniere Text, Icons, Balken und Verlaufsdiagramme. Jedes Element kann eine eigene Entität haben und über Regeln seine Farbe oder Animation ändern.
+- **Pixel-Editor.** Kombiniere Text, Icons, Skalen und Verlaufsdiagramme auf 52 × 16 Pixeln. Nutze Zustände oder Attribute, verrechne zwei Messwerte und steuere Farben und Animationen über Regeln. Eine App kann bis zu acht Seiten im selben Rotationsplatz haben.
 - **Icons und Schriften.** Durchsuche die Offline-Bibliothek, suche online oder zeichne eigene animierte Icons. Die Pixelvorschau zeigt native Uhrenschriften und die grösseren Chunky-Varianten.
 - **Benachrichtigungen und Indikatoren.** Gestalte Meldungen im selben Editor, wähle ihren Ton und lege getrennte Zeiten für Anzeige und Ton fest. Für jedes der drei Statuslichter kannst du Farben und Regeln definieren.
 - **Display und Bedienung.** Stelle die Helligkeit fest ein oder nutze einen Lichtsensor. Lass das Display bei Bewegung angehen und nach einer Wartezeit ausgehen. Belege Tasten und Drehknopf mit Uhrfunktionen oder Home-Assistant-Aktionen.
@@ -36,20 +36,25 @@ Du brauchst einen TC002 mit **AWTRIX NG ab 1.2.3**, **Home Assistant Core ab 202
 
 Sichere zuerst Home Assistant. Exportiere bei einem Update zusätzlich eine Sicherung der Kontrollzentrale.
 
-### Über den GitHub-Link installieren
+### Aus dem Marketplace installieren
 
-Füge das Repository zum Marketplace deiner eigenen Home-Assistant-Instanz hinzu. Die Integration benötigt **Home Assistant Core 2026.11.2** oder neuer.
+1. Öffne **Einstellungen → Marketplace**, suche nach **TC002 Control Center** und öffne den Eintrag. Lies und bestätige beim ersten Öffnen den Hinweis zu Community-Inhalten.
+2. Wähle **Installieren**, prüfe die angezeigte Release-Version und bestätige. Wähle **Einrichten**, sobald die Schaltfläche erscheint. Falls Home Assistant einen Neustart verlangt, starte es neu und folge den Schritten unten.
 
-1. Öffne den Marketplace in den **Einstellungen**. Wähle oben rechts die Option zum Hinzufügen per Link (englisch **Add from link**). Lies und bestätige beim ersten Öffnen den Hinweis zu Community-Inhalten. Falls du GitHub verbinden sollst, folge den Anweisungen für den Gerätecode.
+Künftige Versionen findest du unter **Einstellungen → Updates**. Starte Home Assistant nach der Aktualisierung neu. [Marketplace-Anleitung von Home Assistant](https://www.home-assistant.io/integrations/marketplace/)
+
+### Per GitHub-Link hinzufügen
+
+Falls die Marketplace-Suche keinen Treffer zeigt, füge das Repository per Link hinzu.
+
+1. Wähle unter **Einstellungen → Marketplace** oben rechts die Option zum Hinzufügen per Link (englisch **Add from link**). Falls du GitHub verbinden sollst, folge den Anweisungen für den Gerätecode.
 2. Füge die folgende Repository-Adresse ein und wähle **Hinzufügen**. Home Assistant erkennt den Typ selbst. Falls eine Auswahl erscheint, wähle **Integration**.
 
    ```text
    https://github.com/brGrCH/tc002-control-center
    ```
 
-3. Öffne **TC002 Control Center** im Marketplace, wähle **Installieren**, prüfe die angezeigte Release-Version und bestätige. Wähle **Einrichten**, sobald die Schaltfläche erscheint. Falls Home Assistant einen Neustart verlangt, starte es neu und folge den Schritten unten.
-
-Künftige Versionen findest du unter **Einstellungen → Updates**. Starte Home Assistant nach der Aktualisierung neu. [Marketplace-Anleitung von Home Assistant](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
+3. Öffne den Eintrag und folge den Schritten zur Installation und Einrichtung oben.
 
 ### Manuell aus einer ZIP-Datei installieren
 
@@ -62,11 +67,13 @@ Lade **Source code (zip)** vom [GitHub-Release](https://github.com/brGrCH/tc002-
 
 ## Deine erste App
 
-1. Öffne **Übersicht & Apps → Vorlagen**. Wähle **CO₂ mit Luftskala** und ordne deinen CO₂-Sensor zu. In der Vorschau siehst du seinen aktuellen Wert.
-2. Öffne die Vorlage als App-Entwurf. Wähle die Zahl aus, um Einheit oder Schrift zu ändern, oder den Balken, um Wertebereich und Farben anzupassen.
-3. Wähle **Entwurf speichern** und dann **Auf der Uhr testen** für eine fünfsekündige Vorschau. Mit **Veröffentlichen** nimmst du die App in die Rotation auf.
+Unter **Übersicht & Apps → Vorlagen → Fertige Apps** findest du Stundenwetter, den aktuellen Musiktitel und die nächste Abfallabholung. Wähle die passende Home-Assistant-Entität und öffne die App als bearbeitbaren Entwurf. Mit **Seite hinzufügen** bleiben alle Seiten im selben Rotationsplatz.
 
-![Dunkler Pixel-Editor mit ausgewähltem CO₂-Wert und den Einstellungen für Entität, Einheit und Schrift](images/editor-de.png)
+1. Öffne **Übersicht & Apps → Vorlagen** und wähle **Raumklima mit Skalen**. Ordne je einen Sensor für Temperatur und Luftfeuchte zu. Ihre aktuellen Werte erscheinen in der Vorschau.
+2. Öffne die Vorlage als App-Entwurf. Wähle einen Messwert aus, um Schrift oder Einheit zu ändern. Bei jedem Balken kannst du Wertebereich und Farben separat einstellen.
+3. Wähle **Auf der Uhr testen** für eine fünfsekündige Vorschau. Speichere den Entwurf zum Weiterbearbeiten oder nimm die App über **Veröffentlichen** in die Rotation auf.
+
+![Dunkler Pixel-Editor mit der Raumklima-Vorlage und ausgewählten Temperatureigenschaften](images/editor-de.png)
 
 ## Daten und Hilfe
 

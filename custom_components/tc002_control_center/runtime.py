@@ -10,7 +10,7 @@ from time import monotonic
 from uuid import uuid4
 
 from homeassistant.components import mqtt
-from homeassistant.core import callback
+from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_change, async_track_time_interval
@@ -22,12 +22,14 @@ from .app_settings import configurable, config_path, config_values, normalize_co
 from .backup import BackupManager
 from .chart_history import ChartHistory
 from .charts import CHART_WINDOWS, chart_keys, display_colors
-from .const import DOMAIN, NAVIGATION_OWNED
+from .const import DOMAIN, EVENT_INPUT_ACTION, NAVIGATION_OWNED
 from .diagnose import ClockDiagnostics
 from .indicators import indicator_off, indicator_on, indicator_target, parse_indicators, valid_effect, visible_color
 from .inputs import ENTITY_ACTIONS, INPUT_SIGNAL, ROTARY_MODES, STEP_AXES, TURN_ACTIONS, InputDecoder, normalize_bindings
 from .icon_pixels import MAX_LIBRARY_ICONS, normalize_bitmap
-from .model import ENTITY_ID, HEIGHT, WIDTH, InvalidLayout, TEST_SECONDS, build_payload, entity_ids, normalize_document
+from .app_data import AppData, supports as supports_app_data
+from .inputs import normalize_profiles
+from .model import ENTITY_ID, HEIGHT, WIDTH, InvalidLayout, TEST_SECONDS, apply_palette, build_payload, compare_condition, entity_ids, normalize_document, normalize_palettes
 from .rotation import TIMING_FIELDS, InvalidRotation, app_row, display_app, reorder_payload, rotation_rows, timing_patch
 from .schedule import (
     DEFAULT_POWER_CONTROL, InvalidSchedule, default_plan, due_changes, from_device, normalize_plan,
@@ -36,7 +38,7 @@ from .schedule import (
 from .template_collection import TC002_PALETTE
 from .templates import (
     BUILTIN_TEMPLATES, MAX_TEMPLATES, apply_choices, bundled_template, from_document, normalize_file,
-    prepare_file, template_previews, template_summaries,
+    prepare_file, source_matches, template_previews, template_summaries,
 )
 from .warnings import (
     SOUND_NAME, SLICE_SECONDS, TONE_PRESETS, channel_allowed, delivery_status, evaluate as evaluate_warning,
@@ -76,6 +78,7 @@ class ClockRuntime:
         self.diagnostics = ClockDiagnostics(hass, entry.entry_id)
         self.backup = BackupManager(self)
         self.history = ChartHistory(hass)
+        self.app_data = AppData(hass)
         self.records = {}
         self.apps_version = uuid4().hex
         self.templates = {}
@@ -86,6 +89,12 @@ class ClockRuntime:
         self.warning_revision = 0
         self.input_bindings = {}
         self.input_revision = 0
+        self.profiles = {"inputs": {}, "active_inputs": ""}
+        self.palettes = {}
+        self._timed = {}
+        self._resume_retired_pause = False
+        self._timed_cancel = None
+        self.entity_listing_changed = None
         self._input_decoder = InputDecoder()
         self._input_recent = deque(maxlen=8)
         self._input_queue = deque(maxlen=16)
@@ -109,6 +118,9 @@ class ClockRuntime:
         self.error = None
         self.online = None
         self._mqtt_active = None
+        self._page_app = None
+        self._page_started = 0
+        self._page_number = 0
         self._settings = {}
         self._transitions = []
         self._check_settings_after = 0
@@ -134,8 +146,13 @@ class ClockRuntime:
         self.plan_revision = saved.get("plan_revision", 0)
         self.warnings = saved.get("warnings", {})
         self.warning_revision = saved.get("warning_revision", 0)
-        self.input_bindings = saved.get("input_bindings", {})
+        self.input_bindings = normalize_bindings(saved.get("input_bindings", {}), restore=True)
         self.input_revision = saved.get("input_revision", 0)
+        self.profiles = normalize_profiles(saved.get("profiles", {}))
+        self.palettes = normalize_palettes(saved.get("palettes", {}))
+        timed = dict(saved.get("timed_controls", {}))
+        self._resume_retired_pause = type(timed.pop("pause_until", None)) in (int, float)
+        self._timed = timed
         self._warning_states = saved.get("warning_states", {})
         self._applied = saved.get("plan_applied", {})
         self._schedule_visibility = saved.get("schedule_visibility", {})
@@ -153,10 +170,15 @@ class ClockRuntime:
         self._unsubscribers.append(async_track_time_interval(self.hass, self._tick, timedelta(seconds=20)))
         self._unsubscribers.append(async_track_time_change(self.hass, self._tick, second=0))
         self._unsubscribers.append(async_track_time_interval(self.hass, self._warning_tick, timedelta(seconds=1)))
+        self._unsubscribers.append(async_track_time_interval(self.hass, self._page_tick, timedelta(seconds=1)))
+        self._schedule_timed_control()
         self._tick(None)
 
     async def async_stop(self) -> None:
         self._stopped = True
+        if self._timed_cancel:
+            self._timed_cancel()
+            self._timed_cancel = None
         for unsubscribe in self._unsubscribers:
             unsubscribe()
         if self._state_listener:
@@ -261,7 +283,7 @@ class ClockRuntime:
                 row["status"] = "skipped"
                 continue
             try:
-                await self._execute_input(binding, row.get("command_steps", row["steps"]))
+                await self._execute_input(binding, row.get("command_steps", row["steps"]), row)
             except (AwtrixError, HomeAssistantError, InvalidLayout, InvalidRotation, InvalidSchedule, OSError) as err:
                 row["status"], row["error"] = "failed", str(err)
                 if isinstance(err, AwtrixError):
@@ -270,8 +292,29 @@ class ClockRuntime:
             else:
                 row["status"] = "done"
 
-    async def _execute_input(self, binding, steps) -> None:
+    async def _execute_input(self, binding, steps, activity=None) -> None:
         action, target = binding["action"], binding["target"]
+        if action == "sequence":
+            results = [{"action": item["action"], "status": "pending"} for item in binding["actions"]]
+            if activity is not None:
+                activity["sequence"] = results
+            for index, (item, result) in enumerate(zip(binding["actions"], results, strict=True)):
+                if self._stopped:
+                    for skipped in results[index:]:
+                        skipped["status"] = "skipped"
+                    return
+                result["status"] = "failed"
+                try:
+                    await self._execute_input(item, steps)
+                except Exception:
+                    for skipped in results[index + 1:]:
+                        skipped["status"] = "skipped"
+                    raise
+                result["status"] = "done"
+            return
+        if action in ("timer_start_stop", "timer_longer", "timer_shorter"):
+            await self.async_kitchen_timer(action, steps)
+            return
         if action == "cycle_knob":
             self._rotary_mode = (self._active_rotary_mode() + 1) % len(ROTARY_MODES)
             self._rotary_until = monotonic() + 5
@@ -287,7 +330,9 @@ class ClockRuntime:
             if action in ("dim_light", "brighten_light"):
                 data["brightness_step_pct"] = min(100, steps * 5) * (-1 if action == "dim_light" else 1)
             service = "toggle" if action == "toggle_entity" else "turn_on"
-            await self.hass.services.async_call(target.split(".", 1)[0], service, data, blocking=True)
+            context = Context()
+            self.hass.bus.async_fire(EVENT_INPUT_ACTION, {"entity_id": target}, context=context)
+            await self.hass.services.async_call(target.split(".", 1)[0], service, data, blocking=True, context=context)
             return
         if action in ("app", "fix_app"):
             await self.async_show_app(target, fix=action == "fix_app")
@@ -367,12 +412,61 @@ class ClockRuntime:
             self._ensure_active()
             if revision != self.input_revision:
                 raise RevisionConflict("Die Tastenbelegung wurde inzwischen geändert. Lade den aktuellen Stand.")
-            previous = self.input_bindings, self.input_revision
+            previous = self.input_bindings, self.input_revision, self.profiles
             self.input_bindings, self.input_revision = bindings, revision + 1
+            if profile := self.profiles["active_inputs"]:
+                self.profiles = self.profiles | {"inputs": self.profiles["inputs"] | {profile: bindings}}
             try:
                 await self._write(self.records)
             except OSError:
-                self.input_bindings, self.input_revision = previous
+                self.input_bindings, self.input_revision, self.profiles = previous
+                raise
+        return self.get_state()
+
+    async def async_palette(self, key, palette):
+        if not isinstance(key, str):
+            raise InvalidLayout("Gib dem Farbstil einen Namen.")
+        name = key.strip()
+        async with self._lock:
+            self._ensure_active()
+            previous = self.palettes
+            if palette:
+                self.palettes = normalize_palettes(previous | {name: palette})
+            else:
+                self.palettes = {key: value for key, value in previous.items() if key != name}
+            try:
+                await self._write(self.records)
+            except OSError:
+                self.palettes = previous
+                raise
+        self._tick(None)
+        return self.get_state()
+
+    async def async_profile(self, operation, name) -> dict:
+        name = name.strip()
+        if operation not in ("save", "apply", "delete") or not 1 <= len(name) <= 40:
+            raise InvalidLayout("Gib einen gültigen Profilnamen ein.")
+        async with self._lock:
+            self._ensure_active()
+            values = self.profiles["inputs"]
+            if operation != "save" and name not in values:
+                raise InvalidLayout("Das Profil ist nicht mehr vorhanden.")
+            if operation == "save" and name not in values and len(values) >= 12:
+                raise InvalidLayout("Speichere bis zu zwölf Profile pro Bereich.")
+            previous = self.profiles, self.input_bindings, self.input_revision
+            if operation == "delete":
+                active = self.profiles["active_inputs"]
+                self.profiles = {"inputs": {key: value for key, value in values.items() if key != name},
+                                 "active_inputs": "" if active == name else active}
+            else:
+                if operation == "apply":
+                    self.input_bindings = deepcopy(values[name])
+                    self.input_revision += 1
+                self.profiles = self.profiles | {"active_inputs": name, "inputs": values | {name: deepcopy(self.input_bindings)}}
+            try:
+                await self._write(self.records)
+            except OSError:
+                self.profiles, self.input_bindings, self.input_revision = previous
                 raise
         return self.get_state()
 
@@ -405,6 +499,43 @@ class ClockRuntime:
     def _active_app(self, message) -> None:
         if isinstance(message.payload, str):
             self._mqtt_active = message.payload
+            self._page_tick(None)
+
+    def _update_page(self):
+        current = self._mqtt_active if self.online is not False and self._broker_connected() else None
+        current = current or self.device.get("currentApp")
+        record = self.records.get(current)
+        layout = record.get("published") if record else None
+        pages = layout.get("pages") if layout else None
+        key = current if pages else None
+        now = monotonic()
+        previous = (self._page_app, self._page_number)
+        if key != self._page_app:
+            self._page_app = key
+            self._page_started = now
+        self._page_number = min(len(pages), int((now - self._page_started) // layout["page_interval"])) if pages else 0
+        return previous != (self._page_app, self._page_number)
+
+    @callback
+    def _page_tick(self, _now):
+        if not self._stopped and self._update_page():
+            if self._refresh_task and not self._refresh_task.done():
+                if self._timer is None:
+                    self._timer = async_call_later(self.hass, 0.75, self._after_change)
+            else:
+                self._tick(None)
+
+    def _app_page(self, document, key=None):
+        pages = document.get("pages", [])
+        position = min(self._page_number, len(pages)) if key == self._page_app and key is not None else 0
+        previous = document if position == 0 else pages[position - 1]
+        duration = document["duration"]
+        if (rule := document.get("duration_when")) and compare_condition(rule, self._reading(rule["entity"])):
+            duration = rule["seconds"]
+        if pages:
+            duration = max(duration, document["page_interval"] * (len(pages) + 1))
+        return previous | {"name": document["name"], "duration": duration,
+                           "palette": document.get("palette", "")}
 
     @callback
     def _watch_entities(self) -> None:
@@ -427,6 +558,7 @@ class ClockRuntime:
         for warning in self.warnings.values():
             if warning["enabled"]:
                 entities.add(warning["entity"])
+                entities.update(item["entity"] for item in warning.get("conditions", []))
                 if warning.get("display_timing", {}).get("mode") != "off":
                     entities.update(entity_ids(warning["layout"]))
         if entities:
@@ -468,25 +600,66 @@ class ClockRuntime:
             return None
         return (state.state, str(state.attributes.get("unit_of_measurement") or ""))
 
-    async def async_layout_payload(self, document, *, test=False):
-        series = await self.history.async_series(chart_keys(document))
-        return build_payload(document, self._reading, series=series, test=test, display_settings=self._settings)
+    def _attribute_reading(self, entity, attribute):
+        state = self.hass.states.get(entity)
+        if state is None:
+            return None
+        value = state.attributes.get(attribute)
+        if attribute == "media_title" and not value:
+            value = state.attributes.get("media_channel")
+        if not isinstance(value, (str, int, float, bool)):
+            return None
+        unit_field = {
+            "temperature": "temperature_unit", "apparent_temperature": "temperature_unit",
+            "wind_speed": "wind_speed_unit", "pressure": "pressure_unit",
+            "visibility": "visibility_unit", "precipitation": "precipitation_unit",
+        }.get(attribute, f"{attribute}_unit")
+        unit = "%" if attribute in ("humidity", "battery_level", "precipitation_probability") else state.attributes.get(unit_field, "")
+        return str(value), str(unit or "")
+
+    @staticmethod
+    def _layout_feeds(document):
+        return {(region["entity"], region["attribute"]) for region in document["regions"]
+                if region.get("attribute") and supports_app_data(region["entity"], region["attribute"])}
+
+    async def async_layout_payload(self, document, *, test=False, palettes=None):
+        lookup = self.palettes if palettes is None else palettes
+        document = apply_palette(document, lookup.get(document.get("palette")))
+        series, feeds = await asyncio.gather(self.history.async_series(chart_keys(document)),
+                                             self.app_data.async_values(self._layout_feeds(document)))
+        return build_payload(document, self._reading, series=series, test=test, display_settings=self._settings,
+                             read_attribute=lambda entity, attribute: feeds.get((entity, attribute))
+                             if (entity, attribute) in feeds else self._attribute_reading(entity, attribute))
 
     async def async_chart_preview(self, queries):
         self._ensure_active(allow_backup=True)
         if not isinstance(queries, list) or len(queries) > 16:
             raise InvalidLayout("Die Auswahl für die Diagrammvorschau ist ungültig.")
         keys = set()
+        feeds = set()
         for query in queries:
             if not isinstance(query, dict):
                 raise InvalidLayout("Die Auswahl für die Diagrammvorschau ist ungültig.")
-            entity, window = query.get("entity"), query.get("window")
-            if (not isinstance(entity, str) or len(entity) > 255 or not ENTITY_ID.fullmatch(entity)
-                    or type(window) is not int or window not in CHART_WINDOWS):
+            entity, window, columns = query.get("entity"), query.get("window"), query.get("columns")
+            if not isinstance(entity, str) or len(entity) > 255 or not ENTITY_ID.fullmatch(entity):
                 raise InvalidLayout("Wähle eine Entität und einen Zeitraum für das Diagramm.")
-            keys.add((entity, window))
+            if isinstance(window, str) and supports_app_data(entity, window):
+                feeds.add((entity, window))
+                continue
+            if type(window) is not int or window not in (0, *CHART_WINDOWS):
+                raise InvalidLayout("Wähle eine Entität und einen Zeitraum für das Diagramm.")
+            if columns is not None:
+                if type(columns) is not int or not 1 <= columns <= 52 or not window:
+                    raise InvalidLayout("Die Auswahl für die Diagrammvorschau ist ungültig.")
+                keys.add((entity, window, columns))
+            else:
+                keys.add((entity, window))
         series = await self.history.async_series(keys)
-        return {f"{entity}/{window}": data for (entity, window), data in series.items()}
+        special = await self.app_data.async_values(feeds)
+        return {"/".join(map(str, key)): data for key, data in series.items()} | {
+            f"{entity}/{attribute}": {"status": "ready", "value": reading[0], "unit": reading[1]}
+            if reading else {"status": "unavailable"} for (entity, attribute), reading in special.items()
+        }
 
     async def _read_clock(self) -> None:
         try:
@@ -614,6 +787,15 @@ class ClockRuntime:
             )
 
     async def _sync(self, *, manual=False) -> None:
+        if not self._stopped and not self.backup.pending and self.online is not False:
+            documents = [self._app_page(record["published"], key) for key, record in self.records.items()
+                         if record["published"] and not record.get("operation")]
+            histories = set().union(*(chart_keys(document) for document in documents))
+            feeds = set().union(*(self._layout_feeds(document) for document in documents))
+            # The locked phase builds from the current document, so concurrent edits stay authoritative.
+            if histories or feeds:
+                await asyncio.gather(self.history.async_series(set(sorted(histories)[:96])),
+                                     self.app_data.async_values(feeds))
         async with self._lock:
             if self._stopped:
                 return
@@ -625,8 +807,15 @@ class ClockRuntime:
                 return
             if self.backup.pending:
                 return
-            present = {app["name"] for app in self.inventory if app.get("present", True)}
             self.error = None
+            self._update_page()
+            try:
+                await self._finish_timed_controls()
+            except AwtrixError as err:
+                self._record_error(err, "timed_controls")
+            except OSError:
+                _LOGGER.error("TC002 could not save the timed controls")
+            present = {app["name"] for app in self.inventory if app.get("present", True)}
             if manual or self._mode == "sensor" or monotonic() >= self._check_settings_after:
                 self._check_settings_after = monotonic() + 20
                 try:
@@ -660,7 +849,7 @@ class ClockRuntime:
                 if not record["published"]:
                     continue
                 try:
-                    payload = await self.async_layout_payload(record["published"])
+                    payload = await self.async_layout_payload(self._app_page(record["published"], key))
                     if not await self._put_pushed_app(key, payload, sync=True):
                         continue
                 except InvalidLayout as err:
@@ -719,10 +908,13 @@ class ClockRuntime:
                                      "brightness_mode": self._mode,
                                      "last_brightness": self._last_brightness, "warnings": self.warnings,
                                      "warning_revision": self.warning_revision, "warning_states": self._warning_states,
-                                     "input_bindings": self.input_bindings, "input_revision": self.input_revision})
+                                     "input_bindings": self.input_bindings, "input_revision": self.input_revision,
+                                     "profiles": self.profiles, "timed_controls": self._timed, "palettes": self.palettes})
         if records is not self.records:
             self.apps_version = uuid4().hex
             self.records = records
+        if self.entity_listing_changed:
+            self.entity_listing_changed()
 
     def _sensor_target(self):
         config = self.plan["sensor"]
@@ -739,7 +931,13 @@ class ClockRuntime:
             await self._patch_settings({"brightness": value})
 
     def _visibility_rules(self):
-        return {rule["app"]: rule for rule in self.plan.get("visibility_rules", [])}
+        rules = {rule["app"]: rule for rule in self.plan.get("visibility_rules", [])}
+        for key, record in self.records.items():
+            if key not in rules and record.get("published") and (entity := record["published"].get("hide_when_zero")):
+                rules[key] = {"app": key, "mode": "hide_when", "match": "all", "conditions": [
+                    {"entity": entity, "operator": operator, "threshold": "0"} for operator in ("at_least", "at_most")
+                ]}
+        return rules
 
     async def _store_visibility(self, visibility) -> None:
         """Persist manual intent before the clock may diverge from it."""
@@ -821,6 +1019,8 @@ class ClockRuntime:
                             await self._set_brightness(to_device(value))
                             self._mode = "fixed"
                             self._last_brightness = None
+                    case "volume" | "alertVolume":
+                        await self._patch_settings({channel: value})
                     case _:
                         name = channel.removeprefix("app/")
                         if name not in inventory:
@@ -1040,11 +1240,14 @@ class ClockRuntime:
             if channel == "power":
                 matches = source == "schedule"
                 known = type(self.device.get("matrixPower")) is bool
-            else:
+            elif channel == "brightness":
                 raw_brightness = self._settings.get("brightness")
                 known = raw_brightness is not None
                 matches = self._mode == "sensor" if target["value"] == "sensor" else (
                     self._mode == "fixed" and raw_brightness == to_device(target["value"]))
+            else:
+                known = type(self._settings.get(channel)) is int
+                matches = self._settings.get(channel) == target["value"]
             state = "pending"
             marker = power[0] if channel == "power" and power else target["marker"]
             if self._applied.get(channel) == marker and known:
@@ -1057,6 +1260,7 @@ class ClockRuntime:
             "broker_connected": broker_connected,
             "mqtt": (self.device.get("mqtt") or {}).get("state"),
             "firmware": self.device.get("version"), "active": active,
+            "device_url": getattr(self.client, "base_url", None),
             "clock_face": {"id": self._settings.get("clockFace"), "seconds": self._settings.get("timeShowSeconds")},
             "battery": self.device.get("batteryPercent"), "charging": self.device.get("usbPower"),
             "scroll": self._settings.get("scroll", {}),
@@ -1067,6 +1271,9 @@ class ClockRuntime:
                                   for number, config in self.plan.get("indicators", {}).items() if config["enabled"]},
             "rotation": {**{key: self._settings.get(key) for key in TIMING_FIELDS},
                          "running": self._settings.get("autoTransition"), "transitions": self._transitions},
+            "profiles": {"inputs": list(self.profiles["inputs"]), "active_inputs": self.profiles["active_inputs"]},
+            "palettes": self.palettes,
+            "kitchen_timer": {"seconds": self._timed.get("timer_seconds", 300), "until": self._timed.get("timer_until")},
             "display": {"power": self.device.get("matrixPower"), "brightness": from_device(self._settings.get("brightness")),
                         "source": source, "automation": automation,
                         "motion_deadline": motion_deadline.isoformat() if motion_deadline else None,
@@ -1216,6 +1423,67 @@ class ClockRuntime:
         published = self.records.get(name, {}).get("published")
         return (published or {}).get("name") or (row.get("meta") or {}).get("name") or name
 
+    @callback
+    def _schedule_timed_control(self) -> None:
+        if self._timed_cancel:
+            self._timed_cancel()
+            self._timed_cancel = None
+        if self._stopped:
+            return
+        now = datetime.now(timezone.utc).timestamp()
+        if (deadline := self._timed.get("timer_until")) is not None and deadline > now:
+            self._timed_cancel = async_call_later(self.hass, deadline - now, self._timed_control_due)
+
+    @callback
+    def _timed_control_due(self, _now) -> None:
+        self._timed_cancel = None
+        self._tick(None)
+
+    async def _save_timed(self, **changes) -> None:
+        previous, self._timed = self._timed, self._timed | changes
+        try:
+            await self._write(self.records)
+        except OSError:
+            self._timed = previous
+            raise
+        self._schedule_timed_control()
+
+    async def _finish_timed_controls(self) -> None:
+        now = datetime.now(timezone.utc).timestamp()
+        if self._resume_retired_pause:
+            await self._patch_settings({"autoTransition": True})
+            await self._write(self.records)
+            self._resume_retired_pause = False
+        if (deadline := self._timed.get("timer_until")) is not None and deadline <= now:
+            if self._showing_warning and monotonic() < self._warning_until:
+                return
+            await self.client.request("POST", "notifications", {
+                "name": "tc002-timer", "text": localize("Timer abgelaufen", getattr(getattr(self.hass, "config", None), "language", "en")),
+                "durationMs": 5000, "stack": True,
+            })
+            await self._save_timed(timer_until=None)
+
+    async def async_kitchen_timer(self, action, steps=1) -> dict:
+        async with self._lock:
+            self._ensure_active()
+            await self._read_clock()
+            seconds = self._timed.get("timer_seconds", 300)
+            active = self._timed.get("timer_until") is not None
+            if action == "timer_start_stop":
+                await self._save_timed(timer_until=None if active else datetime.now(timezone.utc).timestamp() + seconds)
+            elif not active and action in ("timer_longer", "timer_shorter"):
+                delta = min(120, steps) * 60 * (1 if action == "timer_longer" else -1)
+                seconds = min(7200, max(60, seconds + delta))
+                await self._save_timed(timer_seconds=seconds)
+            else:
+                return self.get_state()
+            if not self._showing_warning or monotonic() >= self._warning_until:
+                label = localize("Timer gestoppt", getattr(getattr(self.hass, "config", None), "language", "en")) if active else f"Timer {seconds // 60} min"
+                await self.client.request("POST", "notifications", {
+                    "name": "tc002-timer", "text": label, "durationMs": 1500, "stack": True,
+                })
+            return self.get_state()
+
     async def async_resume_rotation(self) -> dict:
         """Resume native rotation without changing the selection or order."""
         async with self._lock:
@@ -1232,7 +1500,8 @@ class ClockRuntime:
             await self._read_settings()
             if not self._transitions:
                 await self._read_transitions()
-            await self._patch_settings(timing_patch(fields, self._transitions))
+            patch = timing_patch(fields, self._transitions)
+            await self._patch_settings(patch)
             return self.get_state()
 
     async def _run_warnings(self) -> None:
@@ -1252,14 +1521,32 @@ class ClockRuntime:
         for key, warning in self.warnings.items():
             status = evaluate_warning(
                 warning, self._warning_states.get(key, {}), self._reading(warning["entity"]), now,
+                read_entity=self._reading,
             )
             if status:
                 states[key] = status
         await self._save_warning_states(states)
-        active = sorted(key for key, status in states.items() if not status.get("ended"))
+        active = sorted(key for key, status in states.items() if "started" in status and not status.get("ended"))
         visual = [key for key in active if channel_allowed(self.warnings[key], "display_timing", local_now)]
         try:
             await self._update_warning_display(visual, states)
+            if not visual and monotonic() >= max(self._test_allowed_after, self._warning_retry_after):
+                for key, status in states.items():
+                    warning = self.warnings[key]
+                    if "cleared_at" not in status or not channel_allowed(warning, "display_timing", local_now):
+                        continue
+                    await self._read_clock()
+                    if self.device.get("matrixPower") is False and not warning["wake"]:
+                        continue
+                    await self.client.request("POST", "notifications", {
+                        "text": warning["clear_message"], "durationMs": 3000, "wakeup": warning["wake"], "stack": True,
+                    })
+                    remaining = {field: value for field, value in status.items() if field != "cleared_at"}
+                    updated = self._warning_states | {key: remaining}
+                    if not remaining:
+                        del updated[key]
+                    await self._save_warning_states(updated)
+                    break
         except AwtrixError as err:
             self._record_error(err)
             self._warning_retry_after = monotonic() + 4
@@ -1268,7 +1555,9 @@ class ClockRuntime:
                    and channel_allowed(self.warnings[key], "sound_timing", local_now)]
         if audible and monotonic() >= self._audio_retry_after:
             try:
-                await self._play_pending_warning(min(audible, key=lambda key: (states[key]["started"], key)))
+                await self._play_pending_warning(min(audible, key=lambda key: (
+                    not self.warnings[key].get("urgent", False), states[key]["started"], key,
+                )))
             except AwtrixError as err:
                 self._record_error(err)
                 self._audio_retry_after = monotonic() + 15
@@ -1285,7 +1574,8 @@ class ClockRuntime:
 
     async def _update_warning_display(self, active, states) -> None:
         def available():
-            return [key for key in active if self.device.get("matrixPower") is not False or self.warnings[key]["wake"]]
+            visible = [key for key in active if self.device.get("matrixPower") is not False or self.warnings[key]["wake"]]
+            return [key for key in visible if self.warnings[key].get("urgent")] or visible
 
         shown = self._showing_warning
         candidates = available()
@@ -1405,7 +1695,8 @@ class ClockRuntime:
                 del self.warnings[key]
             else:
                 self.warnings[key] = warning
-            if warning is None or any(old.get(field) != warning[field] for field in ("entity", "operator", "threshold", "enabled")):
+            trigger_fields = ("entity", "operator", "threshold", "enabled", "conditions", "match", "clear_threshold", "hold_seconds")
+            if warning is None or any(old.get(field) != warning.get(field) for field in trigger_fields):
                 self._warning_states = {name: status for name, status in self._warning_states.items() if name != key}
             self.warning_revision += 1
             try:
@@ -1423,7 +1714,7 @@ class ClockRuntime:
                 key = _resolve_name(key, {key: warning["layout"]["name"] for key, warning in self.warnings.items()},
                                     "Benachrichtigung")
             status = self._warning_states.get(key)
-            if not status or status.get("ended"):
+            if not status or "started" not in status or status.get("ended"):
                 if allow_inactive:
                     return self.get_state()
                 raise RevisionConflict("Diese Benachrichtigung ist nicht mehr aktiv.")
@@ -1484,18 +1775,33 @@ class ClockRuntime:
         self._ensure_active()
         if key:
             return normalize_file(self._template(key), include_entities=include_entities)
+        document = self._portable_palette(document)
         return from_document(document, self.hass.states.get, kind="app", include_entities=include_entities)
+
+    def _portable_palette(self, document):
+        if not isinstance(document, dict) or not (palette := self.palettes.get(document.get("palette", ""))):
+            return document
+        document = apply_palette(normalize_document(document), palette)
+        document.pop("palette", None)
+        if "pages" in document:
+            document["pages"] = [apply_palette(page, palette) for page in document["pages"]]
+        return document
 
     def layout_thumbnails(self):
         return template_previews(BUILTIN_TEMPLATES | self.templates)
 
     async def async_import_layout(self, shared, choices):
-        _, document = apply_choices(shared, choices)
+        file, document = apply_choices(shared, choices)
+        for binding in file["bindings"]:
+            if binding.get("required"):
+                state = self.hass.states.get(binding["source"])
+                if state is None or not source_matches(binding, state):
+                    raise InvalidLayout("Wähle eine verfügbare Entität mit der benötigten Funktion.")
         return await self.async_save(document)
 
     async def async_save_template(self, document, shared, choices):
         if shared is None:
-            file = from_document(document, self.hass.states.get, kind="template", include_entities=True)
+            file = from_document(self._portable_palette(document), self.hass.states.get, kind="template", include_entities=True)
         else:
             file, _ = apply_choices(shared, choices)
             file["kind"] = "template"
@@ -1513,6 +1819,8 @@ class ClockRuntime:
             "templates": snapshot["templates"], "icons": snapshot.get("icons", {}),
             "plan": snapshot["plan"], "warnings": snapshot["warnings"],
             "input_bindings": snapshot["input_bindings"], "plan_revision": self.plan_revision + 1,
+            "profiles": snapshot.get("profiles") or {"inputs": {}, "active_inputs": ""},
+            "palettes": snapshot.get("palettes", {}),
             "warning_revision": self.warning_revision + 1, "input_revision": self.input_revision + 1,
             "_mode": snapshot["brightness_mode"], "_last_brightness": previous_runtime.get("last_brightness", self._settings.get("brightness")),
             "_applied": previous_runtime.get("plan_applied", {}), "_warning_states": previous_runtime.get("warning_states", {}),
@@ -1595,7 +1903,7 @@ class ClockRuntime:
             draft = record["draft"]
             if draft["duration"] == previous["duration"]:
                 draft = draft | {"duration": duration}
-            payload = await self.async_layout_payload(published)
+            payload = await self.async_layout_payload(self._app_page(published))
             pending = record | {"operation": "publish", "pending_layout": published, "draft": draft}
             await self._stage_publish(key, record, pending, payload)
             return self.get_state()
@@ -1614,7 +1922,10 @@ class ClockRuntime:
                 raise RevisionConflict("Schliesse zuerst die offene Löschung ab.")
             await self._read_clock()
             pending = record | {"operation": "publish", "pending_layout": deepcopy(record["draft"])}
-            payload = await self.async_layout_payload(pending["pending_layout"])
+            published = pending["pending_layout"]
+            if any(not page["regions"] for page in published.get("pages", [])):
+                raise InvalidLayout("Füge jeder App-Seite vor der Veröffentlichung ein Element hinzu.")
+            payload = await self.async_layout_payload(self._app_page(published))
             record = await self._stage_publish(key, record, pending, payload)
             self.error = None
             try:
@@ -1638,7 +1949,7 @@ class ClockRuntime:
     async def _finish_publish(self, key, pending, payload=None):
         published = pending.get("pending_layout", pending["draft"])
         if payload is None:
-            payload = await self.async_layout_payload(published)
+            payload = await self.async_layout_payload(self._app_page(published))
         await self._put_pushed_app(key, payload)
         record = {"draft": pending["draft"], "published": published, "revision": pending["revision"] + 1}
         await self._write(self.records | {key: record})

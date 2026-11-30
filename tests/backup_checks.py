@@ -358,6 +358,26 @@ async def check_restore_collision_guards():
     assert key not in app.records and not clock.writes()
 
 
+async def check_legacy_weekly_plan_limit():
+    app, clock = await new_runtime('legacy-weekly-plan-limit')
+    rules = [{'id': f'window-{index}', 'kind': 'app', 'app': 'Date',
+              'days': [4], 'at': '22:00', 'until': '06:00'}
+             for index in range(schedule.MAX_WEEKLY_RULES + 1)]
+    app.plan['rules'] = rules
+    exported = await app.backup.async_export(True, include_native=False)
+    assert exported['config']['plan']['rules'] == rules
+    try:
+        await app.backup.async_restore(exported, {})
+    except schedule.InvalidSchedule as error:
+        assert str(schedule.MAX_WEEKLY_RULES) in str(error)
+    else:
+        raise AssertionError('restored a weekly plan above the rule limit')
+    assert app.plan['rules'] == rules and not clock.calls and app.backup.pending is None
+    exported['config']['plan']['rules'].pop()
+    preview = await app.backup.async_preview(exported)
+    assert preview['counts']['plans'] == schedule.MAX_WEEKLY_RULES
+
+
 if __name__ == '__main__':
     asyncio.run(check_configuration_backup())
     asyncio.run(check_indicators_and_legacy_journal())
@@ -365,4 +385,5 @@ if __name__ == '__main__':
     asyncio.run(check_rollback_after_enabling_indicator_rules())
     asyncio.run(check_managed_app_mutations())
     asyncio.run(check_restore_collision_guards())
+    asyncio.run(check_legacy_weekly_plan_limit())
     print('PASS backup scopes, legacy files, indicator rollback, navigation ownership and app collision guards')

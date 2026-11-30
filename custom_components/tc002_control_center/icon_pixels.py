@@ -30,7 +30,19 @@ def _image(raw, max_width, max_height):
     width, height = raw.get("width"), raw.get("height")
     if type(width) is not int or type(height) is not int or not 1 <= width <= max_width or not 1 <= height <= max_height:
         raise ValueError(f"Das Icon-Bild passt auf höchstens {max_width} × {max_height} Pixel.")
-    return {"width": width, "height": height, "pixels": _pixels(raw.get("pixels"), width, height)}
+    image = {"width": width, "height": height, "pixels": _pixels(raw.get("pixels"), width, height)}
+    if "frames" in raw:
+        frames = raw["frames"]
+        if not isinstance(frames, list) or not 2 <= len(frames) <= MAX_ICON_FRAMES:
+            raise ValueError(f"Eine Animation braucht 2 bis {MAX_ICON_FRAMES} Bilder.")
+        image["frames"] = []
+        for frame in frames:
+            delay = frame.get("delay_ms") if isinstance(frame, dict) else None
+            if type(delay) is not int or not 40 <= delay <= 2000 or delay % 10:
+                raise ValueError("Die Bilddauer einer Animation muss in 10-ms-Schritten zwischen 40 und 2000 ms liegen.")
+            image["frames"].append({"pixels": _pixels(frame.get("pixels"), width, height,
+                                                       allow_transparent=True), "delay_ms": delay})
+    return image
 
 
 def normalize_bitmap(raw):
@@ -48,19 +60,9 @@ def normalize_bitmap(raw):
             raise ValueError("Die festen Icon-Grössen sind ungültig.")
         if variants:
             bitmap["variants"] = {key: _image(value, int(key), int(key)) for key, value in variants.items()}
-    if "frames" in raw:
-        frames = raw["frames"]
-        if not isinstance(frames, list) or not 2 <= len(frames) <= MAX_ICON_FRAMES:
-            raise ValueError(f"Eine Animation braucht 2 bis {MAX_ICON_FRAMES} Bilder.")
-        if bitmap.get("variants"):
-            raise ValueError("Animierte Icons verwenden eine gemeinsame Vorlage für alle Grössen.")
-        bitmap["frames"] = []
-        for frame in frames:
-            delay = frame.get("delay_ms") if isinstance(frame, dict) else None
-            if type(delay) is not int or not 40 <= delay <= 2000 or delay % 10:
-                raise ValueError("Die Bilddauer einer Animation muss in 10-ms-Schritten zwischen 40 und 2000 ms liegen.")
-            bitmap["frames"].append({"pixels": _pixels(frame.get("pixels"), bitmap["width"], bitmap["height"],
-                                                        allow_transparent=True), "delay_ms": delay})
+    for variant in bitmap.get("variants", {}).values():
+        if ("frames" in variant) != ("frames" in bitmap):
+            raise ValueError("Jede Grösse eines animierten Icons braucht eigene Animationsbilder.")
     return bitmap
 
 

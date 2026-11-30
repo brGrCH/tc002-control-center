@@ -45,9 +45,47 @@ def sample_states(rows, end, window):
     return values
 
 
+def peak_states(rows, end, window, columns):
+    """Retain every observed peak in its visible time interval."""
+    start = end - window * 60
+    step = (end - start) / columns
+    changes = iter(rows)
+    change = next(changes, None)
+    current = None
+    for column in range(columns):
+        boundary = start + step * column
+        while change is not None and change.last_updated_timestamp <= boundary:
+            current = _finite_state(change.state)
+            change = next(changes, None)
+        peak = current
+        stop = start + step * (column + 1)
+        while change is not None and (change.last_updated_timestamp < stop
+                                       or column == columns - 1 and change.last_updated_timestamp <= end):
+            current = _finite_state(change.state)
+            if current is not None:
+                peak = current if peak is None else max(peak, current)
+            change = next(changes, None)
+        yield peak
+
+
+def bar_columns(region):
+    width = region["box"][2]
+    bar_width = min(width, region.get("bar_width", 1))
+    return (width - bar_width) // (bar_width + region.get("bar_gap", 1)) + 1
+
+
 def chart_keys(document):
-    return {(region["entity"], region["window"]) for region in document["regions"]
-            if region["type"] == "chart" and region["entity"]}
+    keys = set()
+    for region in document["regions"]:
+        if region["type"] == "chart":
+            if region["entity"]:
+                key = (region["entity"], region["window"])
+                keys.add((*key, bar_columns(region)) if region["chart_type"] == "bar" else key)
+            if other := region.get("secondary_entity"):
+                keys.add((other, region["window"]))
+        elif region.get("summary") and region["entity"] and not region.get("attribute"):
+            keys.add((region["entity"], 60 if region["summary"] == "trend" else 0))
+    return keys
 
 
 def _line_pixels(pixels, x, y, target_x, target_y):
@@ -76,6 +114,10 @@ def _project_chart(region, values):
     bar_width = min(width, region.get("bar_width", 1))
     stride = bar_width + region.get("bar_gap", 1)
     columns = (width - bar_width) // stride + 1 if bars else width
+    if bars and len(values) > columns:
+        values = [max((value for value in values[column * len(values) // columns:
+                       (column + 1) * len(values) // columns] if value is not None), default=None)
+                  for column in range(columns)]
     indices = [len(values) - 1]
     if columns > 1:
         indices = [math.floor(column * (len(values) - 1) / (columns - 1) + 0.5) for column in range(columns)]

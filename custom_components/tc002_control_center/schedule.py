@@ -11,6 +11,7 @@ from .model import ENTITY_ID, IDENTIFIER, InvalidLayout, compare_condition, norm
 WALL_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 DEFAULT_SENSOR = {"entity": "", "full_lux": 300, "min": 8, "max": 100}
 DEFAULT_POWER_CONTROL = {"mode": "schedule", "entity": "", "off_delay": 60}
+MAX_WEEKLY_RULES = 128
 MAX_VISIBILITY_CONDITIONS = 6
 MAX_INDICATOR_RULES = 6
 # A window can disappear for one week when both ends fall in a clock change.
@@ -238,12 +239,14 @@ def _normalize_indicator_rules(configs):
     return result
 
 
-def normalize_plan(raw):
+def normalize_plan(raw, *, enforce_weekly_limit=True):
     """Normalize a complete editor document without depending on clock availability."""
     sensor = raw.get("sensor")
     rules = raw.get("rules")
     if not isinstance(sensor, dict) or not isinstance(rules, list):
         raise InvalidSchedule("Der Wochenplan ist ungültig.")
+    if enforce_weekly_limit and len(rules) > MAX_WEEKLY_RULES:
+        raise InvalidSchedule(f"Ein Wochenplan kann bis zu {MAX_WEEKLY_RULES} Regeln enthalten.")
     entity = sensor.get("entity", "")
     maximum_lux = sensor.get("full_lux")
     if not isinstance(entity, str) or (entity and not ENTITY_ID.fullmatch(entity)):
@@ -272,7 +275,7 @@ def normalize_plan(raw):
             if rule["at"] == until:
                 raise InvalidSchedule("Beginn und Ende eines App-Zeitfensters müssen unterschiedlich sein.")
             rule |= {"app": app, "until": until}
-        elif kind in ("power", "brightness"):
+        elif kind in ("power", "brightness", "volume", "alertVolume"):
             slots = {(kind, day, rule["at"]) for day in rule["days"]}
             if slots & scalar_slots:
                 raise InvalidSchedule("Für Display oder Helligkeit gibt es zur gleichen Zeit bereits eine Regel.")
@@ -288,7 +291,7 @@ def normalize_plan(raw):
             if kind == "brightness" and value == "sensor":
                 if not entity:
                     raise InvalidSchedule("Wähle zuerst einen Helligkeitssensor aus.")
-            elif kind == "brightness":
+            elif kind in ("brightness", "volume", "alertVolume"):
                 percent(value)
             rule["value"] = value
         else:

@@ -1,5 +1,5 @@
 import { onLanguageChange, tr } from "./i18n.js";
-import { entityField } from "./entity-fields.js";
+import { entityField, stateOptions } from "./entity-fields.js";
 import { allDays, weekdayPicker } from "./display-panel.js";
 import { iconButton, uiIcon } from "./ui.js";
 
@@ -43,9 +43,9 @@ onLanguageChange(() => {
 </div>`;
 });
 
-export function warningFields(config, escape) {
+export function warningFields(config, escape, states = {}) {
   const input = (field, label, type, limits = "") => `<label>${label}<input data-warning="${field}"
-    type="${type}" ${limits} value="${escape(config[field])}"></label>`;
+    type="${type}" ${limits} value="${escape(config[field] ?? (type === "number" ? 0 : ""))}"></label>`;
   const select = (field, label, options) => `<label>${label}<select data-warning="${field}">
     ${(Array.isArray(options) ? options : Object.entries(options)).map(([key, name]) =>
       `<option value="${key}" ${String(config[field] ?? "") === key ? "selected" : ""}>${escape(name)}</option>`).join("")}
@@ -53,20 +53,39 @@ export function warningFields(config, escape) {
   const checkbox = (field, label) => `<label class="check"><input type="checkbox" data-warning="${field}" ${config[field] ? "checked" : ""}>${label}</label>`;
   const showDisplay = config.display_timing.mode !== "off";
   const elements = config.layout?.regions.length ?? 1;
+  const comparisons = { above: tr("Zahl grösser als"), below: tr("Zahl kleiner als"), equals: tr("Zustand ist gleich") };
   return `<section class="notification-section" data-notification-section="trigger">
     <div class="surface-header"><h3 class="with-icon">${uiIcon("flash-outline", "ϟ")} ${tr("Auslöser")}</h3>${checkbox("enabled", tr("Aktiviert"))}</div>
     ${input("name", "Name", "text", tr("maxlength=\"80\" placeholder=\"z. B. CO₂ Wohnzimmer\""))}
     <div class="notification-condition">
       <div class="notification-fields notification-comparison">
         ${entityField(tr("Home-Assistant-Entität"), config.entity, 'data-warning="entity"', escape)}
-        ${select("operator", tr("Vergleich"), { above: tr("Zahl grösser als"), below: tr("Zahl kleiner als"), equals: tr("Zustand ist gleich") })}
-        ${input("threshold", tr("Vergleichswert"), "text", tr("maxlength=\"120\" placeholder=\"z. B. 1200 oder on\""))}
+        ${select("operator", tr("Vergleich"), comparisons)}
+        ${input("threshold", tr("Vergleichswert"), "text", 'maxlength="120" list="warning-state-main"')}
+        <datalist id="warning-state-main">${config.operator === "equals" ? stateOptions(config.entity, states[config.entity], escape) : ""}</datalist>
       </div>
+      ${(config.conditions || []).map((row, index) => `<div class="notification-fields notification-comparison" data-warning-condition="${index}">
+        ${entityField(tr("Home-Assistant-Entität"), row.entity, 'data-warning-part="entity"', escape)}
+        <label>${tr("Vergleich")}<select data-warning-part="operator">${Object.entries(comparisons).map(([key, label]) =>
+          `<option value="${key}" ${row.operator === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+        <label>${tr("Vergleichswert")}<input data-warning-part="threshold" type="text" maxlength="120"
+          list="warning-state-${index}" value="${escape(row.threshold)}"></label>
+        <datalist id="warning-state-${index}">${row.operator === "equals" ? stateOptions(row.entity, states[row.entity], escape) : ""}</datalist>
+        ${iconButton("warning-condition-remove", "trash-can-outline", tr("Bedingung entfernen"), "×")}
+      </div>`).join("")}
+      ${(config.conditions || []).length ? select("match", tr("Bedingungen"), { all: tr("Alle"), any: tr("Mindestens eine") }) : ""}
+      ${(config.conditions || []).length < 5 ? `<button data-action="warning-condition-add">${tr("Bedingung hinzufügen")}</button>` : ""}
     </div>
+    <p data-warning-summary class="condition-summary" aria-live="polite"></p>
     <div class="notification-fields">
+      ${input("hold_seconds", tr("Mindestdauer der Bedingung in Sekunden"), "number", 'min="0" max="86400"')}
+      ${checkbox("urgent", tr("Dringend anzeigen"))}
       ${select("end", tr("Wann soll sie enden?"), { condition: tr("Sobald die Bedingung endet"), duration: tr("Nach einer festen Dauer"), ack: tr("Nach manueller Quittierung") })}
       <div id="warning-duration" ${config.end === "duration" ? "" : "hidden"}>
       ${input("seconds", tr("Dauer in Sekunden"), "number", 'min="1" max="86400"')}</div>
+      ${config.operator !== "equals" ? input("clear_threshold", tr("Ausschaltschwelle (optional)"), "text", 'maxlength="120"') : ""}
+      ${input("clear_message", tr("Entwarnungstext (optional)"), "text", 'maxlength="120"')}
+      ${input("cooldown", tr("Frühestens nach so vielen Sekunden erneut melden"), "number", 'min="0" max="86400"')}
     </div>
   </section>
   <section class="notification-section" data-notification-section="display">
@@ -126,7 +145,7 @@ function channelFields(channel, timing, escape) {
 export function warningFromRecord(record) {
   const config = structuredClone(record);
   return {
-    sound: "", speech: "", display_timing: emptyChannel(), sound_timing: emptyChannel(), ...config,
+    sound: "", speech: "", match: "all", conditions: [], display_timing: emptyChannel(), sound_timing: emptyChannel(), ...config,
     name: config.layout.name, layout_follows_trigger: config.layout_follows_trigger ?? true,
   };
 }

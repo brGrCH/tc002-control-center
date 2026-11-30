@@ -1,5 +1,5 @@
 import { onLanguageChange, setUiLanguage, tr, uiLanguage, uiLocale } from "./i18n.js";
-import { animationFields, backgroundMode, backgroundOptions, chartFields, chartKey, chartQueries, chartStatus, defaultGradient, gradientFields, gradientPreview, gradientStops } from "./charts.js";
+import { animationFields, backgroundMode, backgroundOptions, chartFields, chartKey, chartQueries, chartStatus, defaultGradient, gradientFields, gradientPreview, gradientStops, regionChartKey } from "./charts.js";
 import { appThumbnail, appVisibilityStatuses, inAppRotation, manualAppEnabled, newVisibilityCondition,
   rememberedThumbnails, rememberThumbnail, visibilityRuleFields, volumeControls } from "./dashboard.js";
 import { appSettingsForm, appSettingsList, appSettingsLoading } from "./app-settings.js";
@@ -12,15 +12,18 @@ import { indicatorFields, indicatorRuleFields, indicatorRuleLimit, indicatorsPag
 import { emptyChannel, newNotificationWindow, notificationDocument, notificationTabs, speechSound, warningFields, warningFromRecord, warningPage } from "./warning-panel.js";
 import { assignedRotaryMode, bindingFields, controlsPage, deviceKeys, gestureNames, inputResult, recentInputs, rotaryProfile } from "./controls-panel.js";
 import { diagnosticsPage, diagnosticLinks, diagnosticSummary, diagnosticHistory } from "./diagnostics-panel.js";
-import { filterTemplates, layoutDocument, layoutExportOptions, layoutHub, layoutMapping, nativeImportForm, templateExample } from "./templates-panel.js";
+import { filterTemplates, layoutDocument, layoutExportOptions, layoutHub, layoutMapping, nativeImportForm, templateExample, validLayoutSource } from "./templates-panel.js";
 import { backupPage, backupPreview } from "./backup-panel.js";
 import { offlineIcons, iconPicker, iconTiles, iconCandidate, rasterizeGif, rasterizeIcon, searchIconify, fetchIconify } from "./icons-panel.js";
 import { IconDesigner } from "./icon-designer.js";
-import { homeIconCategories } from "./home-icon-art.js";
+import { featuredIcons, homeIconCategories, loadSharedOfflineIcons, smallStatusIcons } from "./offline-icons.js";
 import { layoutBudget } from "./editor-budget.js";
 import { matchesWords, sourceMatches, sourcePicker, workspaceMatches, workspaceSearch } from "./workspace-search.js";
-import { entityName, entityValue, updateEntityFields } from "./entity-fields.js";
+import { entityField, entityName, entityValue, stateLabel, stateOptions, updateEntityFields } from "./entity-fields.js";
+import { profileFields } from "./controls-panel.js";
 import { colorPaletteDialog, editorColorField, iconButton, syncTextUnitFields, textUnitFields, uiIcon } from "./ui.js";
+
+import { appRuleFields, attributeOptions, options, readingFields, scrollFields } from "./studio-fields.js";
 
 const command = "tc002_control_center/command";
 const stylesheet = new URL("./panel.css", import.meta.url).href;
@@ -87,6 +90,14 @@ onLanguageChange(() => {
     <button data-action="order-cancel">${tr("Verwerfen")}</button>
     <button class="primary" data-action="order-save">${tr("Reihenfolge speichern")}</button></div>`;
 });
+
+function resizeIconRegion(region, size) {
+  region.icon_size = size;
+  const [x, y, width, height] = region.box;
+  const nextWidth = Math.max(width, size), nextHeight = Math.max(height, size);
+  region.box = [clamp(x - Math.floor((nextWidth - width) / 2), 0, WIDTH - nextWidth),
+    clamp(y - Math.floor((nextHeight - height) / 2), 0, HEIGHT - nextHeight), nextWidth, nextHeight];
+}
 
 const newRegionId = () => `element-${crypto.getRandomValues(new Uint32Array(2)).join("-")}`;
 
@@ -226,7 +237,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       if (this.onWorkspaceKey(event)) return;
       if (event.key === "Enter" && event.target.id === "icon-filter") {
         event.preventDefault();
-        this.performIcon("icon-search");
+        this.root.querySelector("#icon-results button")?.focus();
       }
       this.onEditorKey(event);
     });
@@ -377,7 +388,7 @@ class TC002ControlCenterPanel extends HTMLElement {
         if (!this.dirty) {
           reloadEditor = true;
           this.applyRecord({ key: this.key, record: current });
-          if (!this.selectedRegion) this.selected = this.draft.regions[0]?.id;
+          if (!this.selectedRegion) this.selected = this.layoutDraft.regions[0]?.id;
         } else if (former?.operation === "publish" && !current.operation &&
                    JSON.stringify(former.draft) === JSON.stringify(current.draft)) {
           this.revision = current.revision;
@@ -529,7 +540,7 @@ class TC002ControlCenterPanel extends HTMLElement {
           ${uiIcon("arrow-left", "←")} ${this.warningLayout ? tr("Zur Benachrichtigung") : tr("Übersicht &amp; Apps")}</button>
           <button class="with-icon" data-action="layout-library">${uiIcon("folder-open-outline", "▱")} ${tr("Vorlagen")}</button>
           ${this.draft ? `<div class="compact-editor-jumps" role="group" aria-label="${tr("Zum Editorbereich springen")}">
-            <button class="with-icon" data-action="editor-jump-preview">${uiIcon("eye-outline", "◉")} ${tr("Vorschau")}</button>
+            <button class="with-icon" data-action="editor-jump-preview">${uiIcon("eye-outline", "◉")} ${tr("Zum Display")}</button>
             <button class="with-icon" data-action="editor-jump-properties">${uiIcon("tune-variant", "≡")} ${tr("Eigenschaften")}</button>
           </div>` : ""}</div>
         <section class="surface studio-tools" id="workspace"></section>
@@ -549,6 +560,9 @@ class TC002ControlCenterPanel extends HTMLElement {
     if (!history) return;
     const diagnostics = this.data.diagnostics || {};
     this.root.getElementById("diagnostic-links").innerHTML = diagnosticLinks(diagnostics, escape);
+    const deviceLink = this.root.getElementById("diagnostic-device-url");
+    deviceLink.hidden = !/^http:\/\//.test(this.data.device_url || "");
+    if (!deviceLink.hidden) deviceLink.href = this.data.device_url;
     this.root.getElementById("diagnostic-sync").innerHTML = diagnosticSummary(diagnostics, escape);
     const signature = JSON.stringify(diagnostics.history || []);
     if (history.dataset.signature !== signature) {
@@ -633,7 +647,8 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
     const restoring = action === "backup-restore" || action === "backup-rollback";
     const configurationOnly = action === "backup-restore" && this.restoreFile?.inspection.scope === "configuration";
-    if (restoring && !await this.confirmChange(
+    const packageFile = action === "backup-restore" && this.restoreFile?.inspection.scope === "package";
+    if (restoring && !packageFile && !await this.confirmChange(
       action === "backup-rollback" ? tr("Vorherigen Stand wiederherstellen?") : tr("Sicherung wiederherstellen?"),
       configurationOnly ? tr("Die Home-Assistant-Konfiguration wird ersetzt und veröffentlichte Apps werden auf die Uhr übertragen. Danach greifen die wiederhergestellten Regeln. Ungespeicherte Änderungen gehen verloren.") :
         tr("Die gespeicherte Konfiguration wird ersetzt. Gesicherte Uhr-Einstellungen werden auf die Uhr übertragen. Ungespeicherte Änderungen gehen verloren."),
@@ -658,6 +673,11 @@ class TC002ControlCenterPanel extends HTMLElement {
         this.data = await this.call(action.replace("-", "_"), args);
         this.restoreFile = null;
         this.restoreChoices = {};
+        if (packageFile) {
+          this.notice(tr("App-Paket als Entwurf importiert."));
+          this.renderBackup(true);
+          return;
+        }
         this.indicatorDrafts.clear();
         this.indicatorRuleDrafts.clear();
         this.draft = this.key = this.warningDraft = this.warningLayout = this.planDraft = this.controlsDraft =
@@ -697,6 +717,21 @@ class TC002ControlCenterPanel extends HTMLElement {
     const form = this.root.getElementById("input-bindings");
     if (!form) return;
     const settings = this.data.controls || {};
+    this.renderProfiles();
+    const profile = this.root.getElementById("controls-active-profile");
+    if (profile) profile.textContent = this.data.profiles?.active_inputs ?
+      tr("Aktives Tastenprofil · {0}", this.data.profiles.active_inputs) : tr("Individuelle Tastenbelegung");
+    const kitchen = this.root.getElementById("kitchen-controls");
+    const timer = this.data.kitchen_timer || { seconds: 300 };
+    const timerSignature = JSON.stringify([timer, this.busy]);
+    if (kitchen.dataset.signature !== timerSignature) {
+      kitchen.dataset.signature = timerSignature;
+      kitchen.innerHTML = `<p>${timer.until ? tr("Endet um {0}", new Date(timer.until * 1000).toLocaleTimeString(uiLocale())) :
+        tr("{0} min", Math.round(timer.seconds / 60))}</p><div class="section-buttons">
+        <button data-action="kitchen-action" data-key="timer_shorter" ${timer.until ? "disabled" : ""}>−1 min</button>
+        <button data-action="kitchen-action" data-key="timer_longer" ${timer.until ? "disabled" : ""}>+1 min</button>
+        <button data-action="kitchen-action" data-key="timer_start_stop">${tr(timer.until ? "Stoppen" : "Starten")}</button></div>`;
+    }
     const present = new Map(this.data.inventory.filter((row) => row.editable && row.present !== false).map((row) => [row.name, row]));
     const apps = this.planApps().filter(([key]) => present.has(key))
       .map(([key, title]) => [key, present.get(key).inLoop ? title : tr("{0} · aktuell ausgeblendet", title)]);
@@ -754,14 +789,68 @@ class TC002ControlCenterPanel extends HTMLElement {
       this.controlsRevision = this.data.controls?.revision ?? 0;
     }
     const key = input.dataset.inputAction || input.dataset.inputTarget;
+    const step = input.dataset.inputStep;
     if (input.dataset.inputAction) {
-      if (input.value === "none") delete this.controlsDraft[key];
-      else this.controlsDraft[key] = { action: input.value, target: "" };
+      const binding = { action: input.value, target: "" };
+      if (step !== undefined) this.controlsDraft[key].actions[Number(step)] = binding;
+      else if (input.value === "none") delete this.controlsDraft[key];
+      else this.controlsDraft[key] = input.value === "sequence" ?
+        { ...binding, actions: [{ action: "none", target: "" }, { action: "none", target: "" }] } : binding;
       this.renderControls(true);
-      this.root.querySelector(`[data-input-action="${key}"]`).focus();
+      const selector = step === undefined ? `[data-input-action="${key}"]:not([data-input-step])` :
+        `[data-input-action="${key}"][data-input-step="${step}"]`;
+      this.root.querySelector(selector)?.focus();
     } else {
-      this.controlsDraft[key].target = input.value;
+      const binding = step === undefined ? this.controlsDraft[key] : this.controlsDraft[key].actions[Number(step)];
+      binding.target = input.value;
       this.renderControls();
+    }
+  }
+
+  renderProfiles() {
+    const section = this.root.getElementById("input-profiles");
+    if (!section) return;
+    const names = this.data.profiles?.inputs || [];
+    const active = this.data.profiles?.active_inputs;
+    const signature = JSON.stringify([names, active]);
+    if (section.dataset.signature !== signature) {
+      section.dataset.signature = signature;
+      section.innerHTML = profileFields(names, active, escape);
+    }
+    for (const button of section.querySelectorAll("button")) button.disabled = this.busy || !this.hasStatus || Boolean(this.controlsDraft);
+  }
+
+  async performProfileOrTimer(action, button) {
+    if (this.busy || !this.hasStatus) return;
+    let command = action;
+    let fields = {};
+    if (action.startsWith("profile-")) {
+      const section = this.root.getElementById("input-profiles");
+      const operation = action.slice(8);
+      const key = section.querySelector(operation === "save" ? "[data-profile-name]" : "[data-profile-select]")?.value.trim();
+      if (!key) {
+        section.querySelector("[data-profile-name]")?.focus();
+        return;
+      }
+      if (operation === "delete" && !await this.confirmChange(tr("Profil entfernen?"), key, tr("Entfernen"))) return;
+      command = "profile";
+      fields = { key, profile_action: operation };
+    } else {
+      command = "kitchen_timer";
+      fields = { key: button.dataset.key };
+    }
+    this.busy = true;
+    this.stateEpoch++;
+    try {
+      this.data = await this.call(command, fields);
+      this.notice(tr("Gespeichert"));
+    } catch (error) {
+      this.notice(error.message, true);
+    } finally {
+      this.busy = false;
+      if (this.page === "controls") this.renderControls(true);
+      else this.renderOverviewData();
+      this.refresh();
     }
   }
 
@@ -851,7 +940,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       const canvas = thumb.querySelector("canvas");
       canvas.hidden = !layout && !pixels;
       thumb.firstElementChild.hidden = !canvas.hidden;
-      if (layout) drawDraft(canvas, layout, this._hass?.states || {}, 0, this.data.scroll, new Map(), this.chartPreview, this.data.display_colors);
+      if (layout) drawDraft(canvas, this.styledLayout(layout), this._hass?.states || {}, 0, this.data.scroll, new Map(), this.chartPreview, this.data.display_colors);
       else if (pixels) drawClock(canvas, { width: 52, height: 16, pixels });
     }
   }
@@ -898,7 +987,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     const deliveries = this.data.warning_delivery || {};
     const selected = this.warningDraft?.id;
     const existing = this.data.warnings?.[selected];
-    const isActive = (warning) => warning.enabled && states[warning.id] && !states[warning.id].ended;
+    const isActive = (warning) => warning.enabled && states[warning.id]?.started != null && !states[warning.id].ended;
     const isShowing = (warning) => deliveries[warning.id]?.display === "showing";
     const active = warnings.filter(isActive).sort((left, right) => Number(isShowing(right)) - Number(isShowing(left)));
     const now = this.root.getElementById("notification-now");
@@ -938,9 +1027,25 @@ class TC002ControlCenterPanel extends HTMLElement {
     editor.hidden = !this.warningDraft;
     this.root.getElementById("warning-empty").hidden = Boolean(this.warningDraft);
     if (reset && this.warningDraft) {
-      this.root.getElementById("warning-form").innerHTML = warningFields(this.warningDraft, escape);
+      this.root.getElementById("warning-form").innerHTML = warningFields(this.warningDraft, escape, this._hass?.states);
     }
     if (this.warningDraft) {
+      const summary = editor.querySelector("[data-warning-summary]");
+      if (summary) {
+        const { entity, operator, threshold, conditions, match, hold_seconds: duration } = this.warningDraft;
+        const names = { above: ">", below: "<", equals: "=" };
+        const readings = [{ entity, operator, threshold }, ...(conditions || [])].filter((row) => row.entity && row.threshold !== "");
+        const clauses = readings.map((row) => {
+          const id = row.entity.trim();
+          const state = this._hass?.states?.[id];
+          const value = row.operator === "equals" ? stateLabel(id, state, row.threshold) :
+            [row.threshold, state?.attributes?.unit_of_measurement].filter(Boolean).join(" ");
+          return `${entityName(id, state)} ${names[row.operator]} ${value}`;
+        });
+        const text = clauses.length ? clauses.join(match === "any" ? tr(" oder ") : tr(" und ")) +
+          (duration > 0 ? tr(" · Mindestens {0} s", duration) : "") : tr("Wähle eine Entität und einen Vergleichswert.");
+        if (summary.textContent !== text) summary.textContent = text;
+      }
       this.root.getElementById("notification-title").textContent = this.warningDraft.name || tr("Neue Benachrichtigung");
       this.root.getElementById("notification-status").textContent =
         this.warningDirty ? tr("Ungespeicherte Änderungen") : existing ? this.notificationStatus(existing, states[selected]) : tr("Entwurf");
@@ -963,7 +1068,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     const invalidSpeech = isSpeech && (!speechBytes || speechBytes > 512);
     const speechError = this.root.getElementById("speech-validation");
     if (speechError) speechError.hidden = speechBytes <= 512;
-    for (const control of this.root.querySelectorAll('button[data-action^="warning-"], [data-warning], [data-channel-mode], [data-window-field], [data-window-day]')) {
+    for (const control of this.root.querySelectorAll('button[data-action^="warning-"], [data-warning], [data-warning-part], [data-channel-mode], [data-window-field], [data-window-day]')) {
       const action = control.dataset.action;
       control.disabled = this.busy || (!this.hasStatus && action !== "warning-close") ||
         (["warning-test", "warning-sound-test"].includes(action) && !this.clockReady()) ||
@@ -980,7 +1085,9 @@ class TC002ControlCenterPanel extends HTMLElement {
   notificationStatus(warning, status) {
     if (!warning.enabled) return tr("Deaktiviert");
     if (status?.ended) return tr("Wartet auf erneute Auslösung");
-    return status ? tr("Ausgelöst") : tr("Bereit");
+    if (status?.started != null) return tr("Ausgelöst");
+    if (status?.cooldown_until != null) return tr("Sperrzeit aktiv");
+    return status?.matching_since != null ? tr("Mindestdauer läuft") : tr("Bereit");
   }
 
   renderSounds() {
@@ -1390,12 +1497,12 @@ class TC002ControlCenterPanel extends HTMLElement {
     if (force || rules.dataset.revision !== revision) {
       const open = new Set(Array.from(rules.querySelectorAll("details[open]"), (rule) => rule.dataset.ruleId));
       if (openRule) open.add(openRule);
-      for (const kind of ["power", "brightness"]) {
+      for (const kind of ["power", "brightness", "volume", "alertVolume"]) {
         this.root.getElementById(`${kind}-rules`).innerHTML = ruleForms(plan.rules.filter((rule) => rule.kind === kind), escape, open);
       }
       rules.dataset.revision = revision;
     }
-    for (const kind of ["power", "brightness"]) {
+    for (const kind of ["power", "brightness", "volume", "alertVolume"]) {
       const live = display?.automation?.[kind];
       for (const row of this.root.getElementById(`${kind}-rules`).querySelectorAll("[data-rule-id]")) {
         const badge = row.querySelector("[data-plan-live]");
@@ -1452,7 +1559,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       const day = Number(input.dataset.weekday);
       rule.days = input.checked ? [...new Set([...rule.days, day])] : rule.days.filter((item) => item !== day);
     } else if (field === "power") rule.value = input.value === "on";
-    else if (field === "brightness") rule.value = input.valueAsNumber;
+    else if (field === "brightness" || field === "volume") rule.value = input.valueAsNumber;
     else if (field === "brightness-mode") rule.value = input.value === "sensor" ? "sensor" : 50;
     else rule[field] = input.value;
     const row = input.closest("details[data-rule-id]");
@@ -1684,7 +1791,8 @@ class TC002ControlCenterPanel extends HTMLElement {
         ${app.origin === "builtin" ? tr("Eingebaut") : app.origin === "script" ? tr("Skript") : tr("Eigene App")}
         ${this.data.apps[app.name]?.operation ? tr(" · Übertragung offen") : ''}</small></div>
       ${statuses.length ? `<div class="app-tile-status">${statuses.map(({ label, icon, fallback }) =>
-        `<small class="tile-schedule">${uiIcon(icon, fallback)}${escape(label)}</small>`).join("")}</div>` : ""}
+        `<button class="tile-schedule with-icon" data-action="app-times-open" data-key="${key}"
+          title="${tr("Regel und Zeitfenster bearbeiten")}">${uiIcon(icon, fallback)}${escape(label)}</button>`).join("")}</div>` : ""}
       <div class="app-tile-settings"><div class="app-tile-duration">
         ${duration === null ? `<small class="muted">${app.origin === "builtin" ? tr("Standarddauer") :
             this.data.apps[app.name]?.operation ? tr("Übertragung offen") : tr("Dauer extern verwaltet")}</small>` :
@@ -1838,6 +1946,7 @@ class TC002ControlCenterPanel extends HTMLElement {
         <div class="rotation-menu">
           <button class="with-icon" data-action="layout-template-save">${uiIcon("bookmark-plus-outline", "+")} ${tr("Als Vorlage speichern")}</button>
           <button class="with-icon" data-action="layout-app-export">${uiIcon("download-outline", "↓")} ${tr("Exportieren")}</button>
+          ${notification || !this.key ? "" : `<button data-action="package-open">${tr("App als Paket teilen")}</button>`}
           ${notification ? "" : `<button class="with-icon" data-action="automation-id" data-kind="app" data-key="${escape(this.key)}">${uiIcon("identifier", "#")} ${tr("Automations-ID")}</button>
           <button class="with-icon danger" data-action="delete">${uiIcon("trash-can-outline", "×")} <span>${this.deleteLabel()}</span></button>`}
         </div></details></div>
@@ -1873,13 +1982,37 @@ class TC002ControlCenterPanel extends HTMLElement {
         ${notification ? `<button class="primary with-icon" data-action="warning-layout-apply">${uiIcon("check", "✓")} ${tr("Layout übernehmen")}</button>` :
           `<button class="with-icon" data-action="save">${uiIcon("content-save-outline", "◇")} ${tr("Entwurf speichern")}</button>
            <button data-action="publish" class="primary with-icon">${uiIcon("upload", "↑")} ${tr("Veröffentlichen")}</button>`}</div>`;
+    const pages = draft.pages || [];
     settingsArea.innerHTML = `<div class="app-settings" aria-labelledby="editor-settings-title">
       <h2 id="editor-settings-title">${notification ? tr("Layout-Einstellungen") : tr("App-Einstellungen")}</h2>
+      ${notification ? "" : `<div class="form settings">
+        <label>${tr("Seite")}<select data-editor-page>${[draft, ...pages].map((_, index) =>
+          `<option value="${index}" ${this.editorPage === index ? "selected" : ""}>${tr("Seite {0}", index + 1)}</option>`
+        ).join("")}</select></label>
+        <div class="section-buttons">
+          <button data-action="page-add" ${pages.length >= 7 ? "disabled" : ""}>${tr("Seite hinzufügen")}</button>
+          ${this.editorPage ? `<button data-action="page-remove">${tr("Seite entfernen")}</button>` : ""}
+        </div>
+        ${pages.length ? `<label>${tr("Wechselintervall (s)")}<input data-doc="page_interval" type="number" min="1" max="120" value="${draft.page_interval || 5}"></label>` : ""}
+      </div>`}
       <div class="form ${notification ? "" : "settings"}">${notification ? "" : `
         <label>${tr("App-Name")}<input data-doc="name" maxlength="80" value="${escape(draft.name)}"></label>
         <label>${tr("Dauer in s")}<input data-doc="duration" type="number" title="${tr("0 verwendet die Standarddauer")}" min="0" max="3600" value="${draft.duration}"></label>`}
-        ${backgroundMode(draft, "app", notification ? tr("Hintergrund") : undefined)}</div>
-      <div class="app-background-options" data-app-background-options>${backgroundOptions(draft, "app", escape)}</div></div>`;
+        ${backgroundMode(this.layoutDraft, "app", notification ? tr("Hintergrund") : undefined)}</div>
+      <div class="app-background-options" data-app-background-options>${backgroundOptions(this.layoutDraft, "app", escape)}</div>
+      ${notification ? "" : `<div class="inline">
+        <label>${tr("Farbstil")}<select data-doc="palette">${options([["", tr("Eigene Farben der App")],
+          ...[...new Set([...Object.keys(this.data.palettes || {}), this.draft.palette])].filter(Boolean).map((key) => [key, key])],
+        this.draft.palette || "", escape)}</select></label>
+        <button data-action="app-palette-open">${tr("Farbstile verwalten")}</button>
+      </div>${appRuleFields(this.draft, escape)}`}
+      <details class="studio-details" ${this.layoutDraft.weather_effect ? "open" : ""}><summary>${tr("Wettereffekt")}</summary>
+        <div class="form"><label>${tr("Wettereffekt")}<select data-page-field="weather_effect">${options([
+          ["", tr("Keiner")], ["rain", tr("Regen")], ["snow", tr("Schnee")], ["thunder", tr("Gewitter")],
+          ["auto", tr("Nach Wetterzustand")],
+        ], this.layoutDraft.weather_effect || "", escape)}</select></label>
+        ${entityField(tr("Wetterentität (optional)"), this.layoutDraft.weather_entity || "", 'data-page-field="weather_entity"', escape)}
+      </div></details></div>`;
     workspace.innerHTML = `<div class="studio-tool-section"><h2>${tr("Bausteine")}</h2>
       <div class="element-tools" role="group" aria-label="${tr("Element hinzufügen")}">
         <button class="with-icon" data-action="add-text">${uiIcon(...layerIcons.text)} Text</button>
@@ -1906,7 +2039,11 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
   }
 
-  get selectedRegion() { return this.draft?.regions.find((region) => region.id === this.selected); }
+  get layoutDraft() {
+    return this.draft?.pages?.[this.editorPage - 1] || this.draft;
+  }
+
+  get selectedRegion() { return this.layoutDraft?.regions.find((region) => region.id === this.selected); }
 
   resetEditorHistory(clean = null) {
     this.editorHistory = { undo: [], redo: [], group: null, clean };
@@ -1917,7 +2054,7 @@ class TC002ControlCenterPanel extends HTMLElement {
   }
 
   editorSnapshot() {
-    return { draft: copy(this.draft), selected: this.selected, followsTrigger: this.warningLayout?.followsTrigger,
+    return { draft: copy(this.draft), selected: this.selected, page: this.editorPage, followsTrigger: this.warningLayout?.followsTrigger,
       signature: this.editorSignature() };
   }
 
@@ -1945,6 +2082,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     (undo ? history.redo : history.undo).push(this.editorSnapshot());
     history.group = null;
     this.draft = stored.draft;
+    this.editorPage = stored.page || 0;
     this.selected = stored.selected;
     if (this.warningLayout) this.warningLayout.followsTrigger = stored.followsTrigger;
     this.dirty = stored.signature !== history.clean;
@@ -1969,12 +2107,12 @@ class TC002ControlCenterPanel extends HTMLElement {
   }
 
   renderLayers(layers, region) {
-    const regions = this.draft.regions;
+    const regions = this.layoutDraft.regions;
     const index = regions.indexOf(region);
     layers.innerHTML = [...regions].reverse().map((item) => {
       const key = escape(item.id);
       const name = escape(layerTitle(item, this._hass?.states));
-      const blocked = layoutBudget(this.draft, item).reason;
+      const blocked = layoutBudget(this.layoutDraft, item).reason;
       return `<div class="layer-item" data-layer-id="${key}">
         <span class="layer-grip" data-layer-grip draggable="${regions.length > 1}"
           title="${tr("Ziehen, um die Ebene zu verschieben")}" aria-hidden="true">${uiIcon("drag", "⠿")}</span>
@@ -1996,13 +2134,13 @@ class TC002ControlCenterPanel extends HTMLElement {
   }
 
   changeLayer(action, key) {
-    const regions = this.draft.regions;
+    const regions = this.layoutDraft.regions;
     const region = action === "remove-region" || action === "layer-duplicate"
       ? regions.find((item) => item.id === key) : this.selectedRegion;
     const index = regions.indexOf(region);
     if (index < 0) return;
     if (action === "layer-duplicate") {
-      const reason = layoutBudget(this.draft, region).reason;
+      const reason = layoutBudget(this.layoutDraft, region).reason;
       if (reason) {
         this.notice(reason, true);
         return;
@@ -2073,7 +2211,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     this.endLayerDrag();
     if (!edge || this.busy || !this.draft) return;
     event.preventDefault();
-    const regions = this.draft.regions;
+    const regions = this.layoutDraft.regions;
     const from = regions.findIndex(({ id }) => id === source);
     const anchor = regions.findIndex(({ id }) => id === row.dataset.layerId);
     if (from < 0 || anchor < 0 || anchor === from) return;
@@ -2124,6 +2262,11 @@ class TC002ControlCenterPanel extends HTMLElement {
       rule.effects.tint = input.checked ? null : defaultRuleValue(region, "tint");
     } else {
       rule[field] = input.value;
+    }
+    if (field === "entity") {
+      const id = input.value.trim();
+      const list = input.closest("[data-rule-index]").querySelector("datalist[id^='element-rule-state-']");
+      if (list) list.innerHTML = stateOptions(id, this._hass?.states?.[id], escape);
     }
     if (["source", "add-effect"].includes(field) || input.hasAttribute("data-effect-original")) {
       this.renderSelection();
@@ -2267,6 +2410,7 @@ class TC002ControlCenterPanel extends HTMLElement {
           <canvas data-current-font width="52" height="16" aria-hidden="true"></canvas>
           <span><small>${tr("Pixelschrift")}</small><strong>${escape(fontNames[region.font])}</strong></span>${uiIcon("chevron-right", "›")}</button>
         ${horizontal}
+        <label class="check"><input type="checkbox" data-field="fit_text" ${region.fit_text ? "checked" : ""}> ${tr("Schrift bei Überlänge verkleinern")}</label>
         <div class="inline">${color(region.gradient?.enabled ? tr("Grundfarbe") : tr("Textfarbe"), "color")}${region.animation ?
           `<small>${tr("Animierter Text bleibt an seiner Position.")}</small>` : rasterFonts[region.font] ?
           `<small>${tr("Grosse Schrift für kurze Werte · statische Anzeige")}</small>` :
@@ -2277,6 +2421,9 @@ class TC002ControlCenterPanel extends HTMLElement {
           <div class="pair">${color(tr("Füllfarbe"), "color")}${region.background || region.background_gradient?.enabled ||
             region.background_animation ? "" : color(tr("Spurfarbe"), "track")}</div>` : ""}
       ${region.type === "chart" ? chartFields(region, escape) : ""}
+      ${["text", "bar", "chart"].includes(region.type) ?
+        readingFields(region, this._hass?.states?.[region.entity], escape) : ""}
+      ${region.type === "text" && !region.animation && !rasterFonts[region.font] ? scrollFields(region, escape) : ""}
       ${region.type === "line" ? `<div class="inline">${!region.background && !region.background_gradient?.enabled &&
         !region.background_animation ? color(tr("Linienfarbe"), "color") : ""}
         <button class="with-icon" data-action="line-rotate">${uiIcon("rotate-right", "↻")} ${tr("Richtung wechseln")}</button></div>` : ""}
@@ -2292,7 +2439,7 @@ class TC002ControlCenterPanel extends HTMLElement {
         <div class="quad">${region.box.map((value, index) => `<label>${["X", "Y", tr("Breite"), tr("Höhe")][index]}
         <input type="number" data-box="${index}" value="${value}" min="${index > 1 ? 1 : 0}"></label>`).join("")}</div></details>
       ${rasterFonts[region.font] ? '<small class="large-font-fit" data-large-font-fit hidden></small>' : ""}
-      ${regionRuleForm(region, escape, this.rulePreset.length > 0)}</div>`;
+      ${regionRuleForm(region, escape, this.rulePreset.length > 0, this._hass?.states || {})}</div>`;
     const fontPreview = aside.querySelector("[data-current-font]");
     if (fontPreview) paintFontExample(fontPreview, region.font);
     this.renderSelectedReading();
@@ -2303,12 +2450,12 @@ class TC002ControlCenterPanel extends HTMLElement {
 
   changeGradient(action, input) {
     const target = input.closest("[data-gradient-target]").dataset.gradientTarget;
-    const scope = target === "app" ? this.draft : this.selectedRegion;
+    const scope = target === "app" ? this.layoutDraft : this.selectedRegion;
     const property = target === "value" ? "gradient" : "background_gradient";
     if (!scope) return;
     const before = this.editorSnapshot();
     if (action === "gradient-enable") {
-      const history = this.chartPreview.get(chartKey(scope.entity, scope.window))?.data;
+      const history = this.chartPreview.get(regionChartKey(scope))?.data;
       scope.gradient ??= defaultGradient(scope, history);
       scope.gradient.enabled = input.checked;
     } else if (action === "gradient-add") {
@@ -2333,13 +2480,13 @@ class TC002ControlCenterPanel extends HTMLElement {
 
   renderBackgroundOptions(target) {
     if (target === "app") {
-      this.root.querySelector("[data-app-background-options]").innerHTML = backgroundOptions(this.draft, "app", escape);
+      this.root.querySelector("[data-app-background-options]").innerHTML = backgroundOptions(this.layoutDraft, "app", escape);
     } else this.renderSelection();
   }
 
   changeBackgroundMode(input) {
     const target = input.dataset.backgroundMode;
-    const scope = target === "app" ? this.draft : this.selectedRegion;
+    const scope = target === "app" ? this.layoutDraft : this.selectedRegion;
     if (!scope) return;
     const before = this.editorSnapshot();
     const mode = input.value;
@@ -2366,7 +2513,7 @@ class TC002ControlCenterPanel extends HTMLElement {
 
   changeAnimation(input) {
     const target = input.closest("[data-animation-target]").dataset.animationTarget;
-    const scope = target === "app" ? this.draft : this.selectedRegion;
+    const scope = target === "app" ? this.layoutDraft : this.selectedRegion;
     if (!scope) return;
     const key = target === "foreground" ? "animation" : "background_animation";
     const before = this.editorSnapshot();
@@ -2397,7 +2544,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       const preview = area.querySelector("[data-gradient-preview]");
       if (!preview) continue;
       const target = area.dataset.gradientTarget;
-      const scope = target === "app" ? this.draft : this.selectedRegion;
+      const scope = target === "app" ? this.layoutDraft : this.selectedRegion;
       const gradient = target === "value" ? scope?.gradient : scope?.background_gradient;
       const css = gradientPreview(gradient, target !== "value");
       if (preview.dataset.preview !== css) {
@@ -2434,9 +2581,10 @@ class TC002ControlCenterPanel extends HTMLElement {
     if (fontFit && this.selectedRegion) {
       const capHeight = Number(this.selectedRegion.font.split("-").at(-1));
       fontFit.hidden = this.selectedRegion.box[3] >= capHeight;
+      if (this.selectedRegion.fit_text) fontFit.hidden = true;
       if (!fontFit.hidden) fontFit.textContent = tr("Grossbuchstaben brauchen {0} px Höhe.", capHeight);
     }
-    boxes.innerHTML = this.draft.regions.map(({ id, box: [x, y, w, h] }) => {
+    boxes.innerHTML = this.layoutDraft.regions.map(({ id, box: [x, y, w, h] }) => {
       const selected = id === this.selected;
       return `<div class="box${selected ? " selected" : ""}" data-region="${id}"
         style="left:${x/WIDTH*100}%;top:${y/HEIGHT*100}%;width:${w/WIDTH*100}%;height:${h/HEIGHT*100}%">
@@ -2454,7 +2602,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     if (!this._hass || !this.isConnected || document.hidden || this.chartLoading) return;
     const layoutPreview = this.root.getElementById("layout-preview");
     const current = layoutPreview && this.layoutShare?.prepared && this.root.getElementById("panel-dialog").open
-      ? layoutDocument(this.layoutShare.prepared) : this.page === "editor" ? this.draft :
+      ? this.layoutImportPage(layoutDocument(this.layoutShare.prepared)) : this.page === "editor" ? this.layoutDraft :
         this.page === "warnings" && this.warningDraft && this.root.getElementById("warning-preview")
           ? notificationDocument(this.warningDraft) :
         this.page === "overview" ? { regions: Object.values(this.data.apps).flatMap((item) =>
@@ -2493,18 +2641,19 @@ class TC002ControlCenterPanel extends HTMLElement {
       if (sample) {
         for (const entity of prepared.choices) if (entity && states[entity]) readings[entity] = states[entity];
       }
-      drawDraft(imported, sample?.document || layoutDocument(prepared), readings,
+      drawDraft(imported, this.layoutImportPage(sample?.document || layoutDocument(prepared)), readings,
         performance.now(), this.data.scroll, this.layoutScroll,
         sample?.series.size ? new Map([...this.chartPreview, ...sample.series]) : this.chartPreview, this.data.display_colors);
+      this.paintLayoutMapping();
     }
     const canvas = this.root.getElementById("preview");
     if (canvas && this.draft && !document.hidden) {
-      drawDraft(canvas, this.draft, this._hass?.states || {}, performance.now(), this.data.scroll, this.scrollStarts, this.chartPreview,
+      drawDraft(canvas, this.styledLayout(this.layoutDraft, this.draft.palette), this._hass?.states || {}, performance.now(), this.data.scroll, this.scrollStarts, this.chartPreview,
         this.data.display_colors);
       const chart = this.root.querySelector("[data-chart-status]");
       if (chart) {
         const region = this.selectedRegion;
-        const label = chartStatus(region, this.chartPreview.get(chartKey(region.entity, region.window))?.data);
+        const label = chartStatus(region, this.chartPreview.get(regionChartKey(region))?.data);
         if (chart.textContent !== label) chart.textContent = label;
       }
       const region = this.selectedRegion;
@@ -2523,6 +2672,16 @@ class TC002ControlCenterPanel extends HTMLElement {
     const input = event.target;
     if (this.busy) return;
     if (input.hasAttribute("data-entity-input")) updateEntityFields(this.root, this._hass?.states || {});
+    if (input.id === "palette-existing") {
+      const dialog = this.root.getElementById("panel-dialog");
+      const palette = this.data.palettes?.[input.value];
+      dialog.querySelector("[data-palette-name]").value = input.value;
+      for (const item of dialog.querySelectorAll("[data-palette-color]")) {
+        if (palette) item.value = palette[item.dataset.paletteColor];
+      }
+      dialog.querySelector('[data-action="app-palette-delete"]').disabled = !palette;
+      return;
+    }
     if (input.dataset.indicatorField) {
       this.editIndicator(input);
       return;
@@ -2554,6 +2713,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
     if (input.id === "icon-filter") {
       if (this.iconSearch && this.iconSearch.term !== input.value.trim()) this.resetOnlineIcons();
+      this.iconPageLimit = 28;
       this.renderLocalIcons();
       return;
     }
@@ -2573,7 +2733,7 @@ class TC002ControlCenterPanel extends HTMLElement {
       this.editInput(input);
       return;
     }
-    if (input.matches("[data-warning], [data-channel-mode], [data-window-field], [data-window-day]")) {
+    if (input.matches("[data-warning], [data-warning-part], [data-channel-mode], [data-window-field], [data-window-day]")) {
       this.onWarningInput(input);
       return;
     }
@@ -2622,6 +2782,10 @@ class TC002ControlCenterPanel extends HTMLElement {
       return;
     }
     if (!this.draft) return;
+    if (input.hasAttribute("data-editor-page")) {
+      this.selectEditorPage(Number(input.value));
+      return;
+    }
     if (input.hasAttribute("data-zoom")) {
       this.zoom = Number(input.value);
       this.root.getElementById("grid").style.width = `${this.zoom}%`;
@@ -2642,10 +2806,18 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
     const before = this.editorSnapshot();
     const group = this.root.activeElement === input && ["text", "number", "color"].includes(input.type) ? input : null;
-    if (input.dataset.doc) this.draft[input.dataset.doc] = input.type === "number" ? input.valueAsNumber : input.value;
+    if (input.hasAttribute("data-duration-rule-toggle")) {
+      if (input.checked) this.draft.duration_when = { entity: "", operator: "equals", threshold: "on", seconds: 15 };
+      else delete this.draft.duration_when;
+      this.renderWorkspace();
+      this.root.querySelector("[data-duration-rule-toggle]")?.focus();
+    } else if (input.dataset.durationRule) {
+      this.draft.duration_when[input.dataset.durationRule] = input.type === "number" ? input.valueAsNumber : input.value;
+    } else if (input.dataset.pageField) this.layoutDraft[input.dataset.pageField] = input.value;
+    else if (input.dataset.doc) this.draft[input.dataset.doc] = input.type === "number" ? input.valueAsNumber : input.value;
     else if (input.dataset.gradientField) {
       const target = input.closest("[data-gradient-target]").dataset.gradientTarget;
-      const scope = target === "app" ? this.draft : this.selectedRegion;
+      const scope = target === "app" ? this.layoutDraft : this.selectedRegion;
       const gradient = target === "value" ? scope?.gradient : scope?.background_gradient;
       if (!gradient) return;
       const field = input.dataset.gradientField;
@@ -2657,8 +2829,15 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
     else if (input.dataset.field && this.selectedRegion) {
       if (input.dataset.field === "decimals") this.selectedRegion.decimals = input.value === "" ? null : Number(input.value);
-      else if (["window", "icon_size"].includes(input.dataset.field)) this.selectedRegion[input.dataset.field] = Number(input.value);
-      else if (input.dataset.field === "fixed" && input.value === "") delete this.selectedRegion.fixed;
+      else if (input.dataset.field === "window") this.selectedRegion.window = Number(input.value);
+      else if (input.dataset.field === "icon_size") {
+        resizeIconRegion(this.selectedRegion, Number(input.value));
+        this.root.querySelectorAll("[data-box]").forEach((field, index) => { field.value = this.selectedRegion.box[index]; });
+        this.renderBoxes();
+      }
+      else if (["fixed", "scroll_speed", "scroll_hold"].includes(input.dataset.field) && input.value === "") {
+        delete this.selectedRegion[input.dataset.field];
+      }
       else this.selectedRegion[input.dataset.field] = input.type === "number" ? input.valueAsNumber
           : input.type === "checkbox" ? input.checked : input.value;
       const layer = this.root.querySelector("#layers button[aria-current]");
@@ -2668,7 +2847,13 @@ class TC002ControlCenterPanel extends HTMLElement {
       if (input.dataset.field === "entity") {
         if (this.warningLayout && this.selectedRegion.id === "reading") this.warningLayout.followsTrigger = false;
         this.renderSelectedReading();
+        const field = this.root.querySelector('[data-field="attribute"]');
+        if (field) {
+          delete this.selectedRegion.attribute;
+          field.innerHTML = attributeOptions(this._hass?.states?.[input.value]?.attributes, "", escape);
+        }
       }
+      if (["entity", "attribute", "summary", "secondary_entity", "window", "bar_gap", "bar_width", "chart_type"].includes(input.dataset.field)) this.scheduleChartPreview();
       if (input.dataset.field === "entity" && this.selectedRegion.type === "text") {
         this.root.querySelector(".entity-format").hidden = !input.value;
         this.root.querySelector("[data-text-label]").textContent = input.value ? tr("Präfix (optional)") : tr("Fester Text");
@@ -2714,6 +2899,21 @@ class TC002ControlCenterPanel extends HTMLElement {
     const draft = this.warningDraft;
     if (!draft) return;
     this.warningDirty = true;
+    const part = input.dataset.warningPart;
+    if (part) {
+      const index = Number(input.closest("[data-warning-condition]").dataset.warningCondition);
+      draft.conditions[index][part] = input.value.trim();
+      if (part === "operator") {
+        this.renderWarnings(true);
+        this.root.querySelector(`[data-warning-condition="${index}"] [data-warning-part="operator"]`)?.focus();
+      } else if (part === "entity") {
+        const row = draft.conditions[index];
+        this.root.getElementById(`warning-state-${index}`).innerHTML = row.operator === "equals" ?
+          stateOptions(row.entity, this._hass?.states?.[row.entity], escape) : "";
+        this.renderWarnings();
+      } else this.renderWarnings();
+      return;
+    }
     if (input.dataset.channelMode) {
       const channel = input.dataset.channelMode;
       const timing = draft[channel];
@@ -2728,8 +2928,12 @@ class TC002ControlCenterPanel extends HTMLElement {
       draft[field] = field === "wake" ? input.value === "wake" :
         input.type === "number" ? input.valueAsNumber : input.type === "checkbox" ? input.checked : input.value;
       if (field === "end") this.root.getElementById("warning-duration").hidden = input.value !== "duration";
-      this.renderWarnings(field === "sound");
-      if (field === "sound") this.root.querySelector('[data-warning="sound"]').focus();
+      if (field === "operator" && draft.operator === "equals") draft.clear_threshold = "";
+      if (field === "entity") this.root.getElementById("warning-state-main").innerHTML = draft.operator === "equals" ?
+        stateOptions(draft.entity.trim(), this._hass?.states?.[draft.entity.trim()], escape) : "";
+      const rebuild = field === "sound" || field === "operator";
+      this.renderWarnings(rebuild);
+      if (rebuild) this.root.querySelector(`[data-warning="${field}"]`)?.focus();
       return;
     }
     const row = input.closest("[data-window-index]");
@@ -2853,15 +3057,15 @@ class TC002ControlCenterPanel extends HTMLElement {
       field.disabled = this.busy || removing || field.hasAttribute("data-editor-disabled");
     }
     for (const grip of this.root.querySelectorAll("[data-layer-grip]")) {
-      grip.draggable = !this.busy && !removing && this.draft.regions.length > 1;
+      grip.draggable = !this.busy && !removing && this.layoutDraft.regions.length > 1;
     }
     for (const button of this.root.querySelectorAll(":is(#workspace, #preview-area, #editor-settings-area) button")) {
       const action = button.dataset.action;
       const adds = action?.startsWith("add-") ? action.slice(4) : action === "icon-open" && !button.dataset.key ? "icon" : "";
       const duplicate = action === "layer-duplicate" || action === "editor-copy-layer";
-      const region = action === "layer-duplicate" ? this.draft.regions.find((item) => item.id === button.dataset.key) : this.selectedRegion;
+      const region = action === "layer-duplicate" ? this.layoutDraft.regions.find((item) => item.id === button.dataset.key) : this.selectedRegion;
       const expected = duplicate ? region : adds ? { type: adds } : null;
-      const limit = expected ? layoutBudget(this.draft, expected).reason : "";
+      const limit = expected ? layoutBudget(this.layoutDraft, expected).reason : "";
       if (duplicate || adds) button.title = limit || (action === "editor-copy-layer" ? tr("Element duplizieren (Ctrl+D)") :
         (duplicate ? button.getAttribute("aria-label") : ""));
       if (action === "delete") button.querySelector("span").textContent = this.deleteLabel();
@@ -2877,15 +3081,15 @@ class TC002ControlCenterPanel extends HTMLElement {
         Boolean(limit) || (duplicate && !region) ||
         (["test", "publish"].includes(action) && !this.clockReady()) ||
         (action === "save" && !this.dirty) ||
-        (["test", "publish", "warning-layout-apply"].includes(action) && !this.draft.regions.length);
+        (["test", "publish", "warning-layout-apply"].includes(action) && !this.layoutDraft.regions.length);
     }
     const propertiesJump = this.root.querySelector('.editor-nav [data-action="editor-jump-properties"]');
     if (propertiesJump) propertiesJump.disabled = this.busy || !this.selectedRegion;
   }
 
   updateEditorCanvas() {
-    const budget = layoutBudget(this.draft);
-    this.root.getElementById("studio-layer-count").textContent = this.draft.regions.length;
+    const budget = layoutBudget(this.layoutDraft);
+    this.root.getElementById("studio-layer-count").textContent = this.layoutDraft.regions.length;
     this.root.querySelector("[data-budget-areas]").textContent = tr("{0}/{1} Renderbereiche", budget.areas, budget.areaLimit);
     this.root.querySelector("[data-budget-areas]").title = budget.extraAreas ?
       tr("{0} zusätzliche Bereiche für Hintergründe", budget.extraAreas) : tr("Jedes Element belegt einen Renderbereich");
@@ -2916,6 +3120,10 @@ class TC002ControlCenterPanel extends HTMLElement {
     this.root.querySelector(".editor-options[open]")?.removeAttribute("open");
     const { action, key } = button.dataset;
     button.closest(".rotation-more")?.removeAttribute("open");
+    if (action.startsWith("app-palette-") || action.startsWith("package-")) {
+      await this.performAppSharing(action);
+      return;
+    }
     if (action === "workspace-search") {
       this.openWorkspaceSearch();
       return;
@@ -2926,6 +3134,13 @@ class TC002ControlCenterPanel extends HTMLElement {
         filter.setAttribute("aria-pressed", String(filter === button));
       }
       filterTemplates(gallery, gallery.querySelector("#template-query").value);
+      return;
+    }
+    if (action === "layout-preview-page" && this.layoutShare?.prepared) {
+      this.layoutShare.page = Number(key);
+      this.layoutScroll.clear();
+      this.paint();
+      this.scheduleChartPreview();
       return;
     }
     if (button.hasAttribute("data-workspace-result") && !["layout-library", "layout-template-open"].includes(action)) {
@@ -3086,6 +3301,10 @@ class TC002ControlCenterPanel extends HTMLElement {
       await this.syncDiagnostics();
       return;
     }
+    if (action.startsWith("profile-") || action === "kitchen-action") {
+      await this.performProfileOrTimer(action, button);
+      return;
+    }
     if (action.startsWith("inputs-")) {
       if (action === "inputs-select") {
         this.selectedInput = key;
@@ -3099,7 +3318,35 @@ class TC002ControlCenterPanel extends HTMLElement {
         this.controlsDraft = { ...this.controlsDraft, ...rotaryProfile(key) };
         this.selectedInput = "knob";
         this.renderControls(true);
+      } else if (action === "inputs-step-add" || action === "inputs-step-remove") {
+        if (!this.controlsDraft) {
+          this.controlsDraft = copy(this.data.controls?.bindings || {});
+          this.controlsRevision = this.data.controls?.revision ?? 0;
+        }
+        const steps = this.controlsDraft[key].actions;
+        if (action === "inputs-step-add" && steps.length < 5) steps.push({ action: "none", target: "" });
+        else if (action === "inputs-step-remove") steps.splice(Number(button.dataset.index), 1);
+        this.renderControls(true);
       } else await this.performControls(action);
+      return;
+    }
+    if (action === "page-add" || action === "page-remove") {
+      const before = this.editorSnapshot();
+      const pages = this.draft.pages ||= [];
+      if (action === "page-add" && pages.length < 7) {
+        this.draft.page_interval ||= 5;
+        pages.push({ name: tr("Seite {0}", pages.length + 2), duration: 0, background: this.layoutDraft.background, regions: [] });
+        this.selectEditorPage(pages.length);
+      } else if (action === "page-remove" && this.editorPage) {
+        pages.splice(this.editorPage - 1, 1);
+        if (!pages.length) {
+          delete this.draft.pages;
+          delete this.draft.page_interval;
+        }
+        this.selectEditorPage(Math.min(this.editorPage, pages.length));
+      }
+      this.rememberEditorEdit(before);
+      this.updateButtons();
       return;
     }
     if (action.startsWith("warning-")) {
@@ -3107,6 +3354,15 @@ class TC002ControlCenterPanel extends HTMLElement {
         this.openWarningLayout();
       } else if (action === "warning-layout-back" || action === "warning-layout-apply") {
         await this.closeWarningLayout(action === "warning-layout-apply");
+      } else if (action === "warning-condition-add" || action === "warning-condition-remove") {
+        const conditions = this.warningDraft.conditions ||= [];
+        if (action === "warning-condition-add" && conditions.length < 5) {
+          conditions.push({ entity: "", operator: "equals", threshold: "" });
+        } else if (action === "warning-condition-remove") {
+          conditions.splice(Number(button.closest("[data-warning-condition]").dataset.warningCondition), 1);
+        }
+        this.warningDirty = true;
+        this.renderWarnings(true);
       } else if (action === "warning-window-add") {
         this.warningDraft[key].windows.push(newNotificationWindow());
         this.warningDirty = true;
@@ -3193,7 +3449,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     } else if (["add-text", "add-bar", "add-chart", "add-line"].includes(action)) {
       const before = this.editorSnapshot();
       const region = regionOf(action.slice(4));
-      this.draft.regions.push(region);
+      this.layoutDraft.regions.push(region);
       this.selected = region.id;
       this.rememberEditorEdit(before);
       this.renderSelection();
@@ -3323,14 +3579,102 @@ class TC002ControlCenterPanel extends HTMLElement {
     notice.toggleAttribute("data-error", error);
   }
 
+  styledLayout(document, name = document.palette) {
+    const palette = this.data.palettes?.[name];
+    if (!palette || typeof palette !== "object") return document;
+    return { ...document, background: palette.background, regions: document.regions.map((region) =>
+      region.type === "icon" ? region : { ...region, color: palette[["text", "line"].includes(region.type) ? "foreground" : "accent"] }) };
+  }
+
+  async performAppSharing(action) {
+    const dialog = this.root.getElementById("panel-dialog");
+    if (action === "app-palette-open") {
+      const name = this.draft.palette || "";
+      const palettes = this.data.palettes || {};
+      const colors = palettes[name] || { background: "#000000", foreground: "#FFFFFF", accent: "#74DCCC" };
+      this.showLayoutDialog(`<div class="layout-dialog-body form"><h2 id="dialog-title">${tr("Farbstile verwalten")}</h2>
+        <label>${tr("Farbstil")}<select id="palette-existing">${options([["", tr("Neuer Farbstil")],
+          ...Object.keys(palettes).map((key) => [key, key])], name, escape)}</select></label>
+        <label>${tr("Name")}<input data-palette-name maxlength="40" value="${escape(name)}"></label>
+        ${[["background", tr("Hintergrund")], ["foreground", tr("Textfarbe")], ["accent", tr("Akzentfarbe")]].map(([key, label]) =>
+          `<label>${label}<input type="color" data-palette-color="${key}" value="${escape(colors[key])}"></label>`).join("")}
+        <p id="app-sharing-status" role="status"></p>
+        <div class="editor-actions"><button form="app-sharing-close">${tr("Schliessen")}</button>
+          <button data-action="app-palette-delete" ${palettes[name] ? "" : "disabled"}>${tr("Entfernen")}</button>
+          <button class="primary" data-action="app-palette-save">${tr("Speichern")}</button></div>
+        <form id="app-sharing-close" method="dialog"></form></div>`);
+      return;
+    }
+    if (action === "package-open") {
+      if (this.dirty) {
+        this.notice(tr("Speichere den Entwurf vor dem Teilen als Paket."), true);
+        return;
+      }
+      const choices = Object.values(this.data.warnings || {}).map((warning) =>
+        `<label class="check"><input type="checkbox" data-package-warning="${escape(warning.id)}"> ${escape(warning.layout.name)}</label>`);
+      const indicators = Object.keys(this.data.plan?.indicators || {}).map((key) =>
+        `<label class="check"><input type="checkbox" data-package-indicator="${escape(key)}"> ${tr("Indikator {0}", key)}</label>`);
+      this.showLayoutDialog(`<div class="layout-dialog-body form"><h2 id="dialog-title">${tr("App als Paket teilen")}</h2>
+        <p class="muted">${escape(this.draft.name)}</p>
+        <label class="check"><input type="checkbox" id="package-visibility" checked> ${tr("Sichtbarkeitsregeln")}</label>
+        ${choices.length ? `<fieldset><legend>${tr("Benachrichtigungen")}</legend>${choices.join("")}</fieldset>` : ""}
+        ${indicators.length ? `<fieldset><legend>${tr("Indikatorregeln")}</legend>${indicators.join("")}</fieldset>` : ""}
+        <label class="check"><input type="checkbox" id="package-entities"> ${tr("Mit Entitäts-IDs für diese Installation")}</label>
+        <p id="app-sharing-status" role="status"></p>
+        <div class="editor-actions"><button form="app-sharing-close">${tr("Schliessen")}</button>
+          <button class="primary" data-action="package-download">${tr("App-Paket herunterladen")}</button></div>
+        <form id="app-sharing-close" method="dialog"></form></div>`);
+      return;
+    }
+    const status = dialog.querySelector("#app-sharing-status");
+    try {
+      if (action === "package-download") {
+        const checked = (field) => [...dialog.querySelectorAll(`[data-package-${field}]:checked`)]
+          .map((input) => input.getAttribute(`data-package-${field}`));
+        const data = await this.call("package_export", { key: this.key, include_entities: dialog.querySelector("#package-entities").checked,
+          package_selection: { visibility: dialog.querySelector("#package-visibility").checked,
+            warnings: checked("warning"), indicators: checked("indicator") } });
+        this.downloadJson(data, "TC002-" + this.key + "-Paket.json");
+        status.textContent = tr("App-Paket wurde zum Download bereitgestellt.");
+      } else {
+        const deleting = action === "app-palette-delete";
+        const name = dialog.querySelector(deleting ? "#palette-existing" : "[data-palette-name]").value.trim();
+        const palette = deleting ? {} : Object.fromEntries([...dialog.querySelectorAll("[data-palette-color]")].map(
+          (field) => [field.dataset.paletteColor, field.value],
+        ));
+        if (!name) throw new Error(tr("Gib dem Farbstil einen Namen."));
+        this.data = await this.call("palette_save", { key: name, palette });
+        const before = this.editorSnapshot();
+        if (deleting) {
+          if (this.draft.palette === name) delete this.draft.palette;
+        } else this.draft.palette = name;
+        this.rememberEditorEdit(before);
+        dialog.close();
+        this.renderWorkspace();
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
+  selectEditorPage(index) {
+    this.editorPage = index;
+    this.selected = this.layoutDraft.regions[0]?.id;
+    this.scrollStarts.clear();
+    this.editorHistory.group = null;
+    this.renderWorkspace();
+    this.root.querySelector("[data-editor-page]")?.focus({ preventScroll: true });
+  }
+
   openEditor(key, document, revision) {
     this.page = "editor";
     this.scrollStarts.clear();
     this.key = key;
     this.revision = revision;
     this.draft = copy(document);
+    this.editorPage = 0;
     this.canvasView = "edit";
-    this.selected = this.draft.regions[0]?.id;
+    this.selected = this.layoutDraft.regions[0]?.id;
     this.dirty = !key && !this.warningLayout;
     this.resetEditorHistory(this.dirty ? null : this.editorSignature());
     this.notice("");
@@ -3343,7 +3687,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     this.editorHistory.group = null;
     this.warningLayout = {
       appEditor: { key: this.key, draft: this.draft, revision: this.revision, selected: this.selected, dirty: this.dirty,
-        editorHistory: this.editorHistory, canvasView: this.canvasView },
+        editorHistory: this.editorHistory, canvasView: this.canvasView, editorPage: this.editorPage },
       followsTrigger: this.warningDraft.layout_follows_trigger,
     };
     this.openEditor(null, notificationDocument(this.warningDraft), 0);
@@ -3356,7 +3700,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     const changed = apply && this.dirty;
     if (changed) {
       const trigger = this.warningDraft.entity.trim();
-      const reading = this.draft.regions.find((region) => region.id === "reading" && region.type === "text");
+      const reading = this.layoutDraft.regions.find((region) => region.id === "reading" && region.type === "text");
       this.warningDraft.layout = copy(this.draft);
       this.warningDraft.layout_follows_trigger = this.warningLayout.followsTrigger && reading?.entity === trigger;
       this.warningDirty = true;
@@ -3405,6 +3749,7 @@ class TC002ControlCenterPanel extends HTMLElement {
   async showTemplateGallery() {
     this.showLayoutDialog(layoutHub(this.data.templates || {}, escape));
     const gallery = this.root.querySelector(".template-gallery");
+    filterTemplates(gallery, "");
     try {
       const previews = await this.call("layout_thumbnails");
       if (!gallery.isConnected || !gallery.closest("dialog")?.open) return;
@@ -3443,7 +3788,7 @@ class TC002ControlCenterPanel extends HTMLElement {
         <span id="app-visibility-status">${escape(reasons.map(({label}) => label).join(" · ") ||
           (current?.inLoop ? tr("Teil der Rotation") : tr("Gerade ausserhalb der Rotation")))}</span></p>
       <section class="app-visibility-section" aria-labelledby="app-condition-title"><h3 id="app-condition-title">${tr("Regel nach Entitätszustand")}</h3>
-        <div class="form">${visibilityRuleFields(visibility, escape)}</div></section>
+        <div class="form">${visibilityRuleFields(visibility, escape, this._hass?.states || {})}</div></section>
       <section class="app-visibility-section" aria-labelledby="app-window-title">
         <div class="section-heading"><h3 id="app-window-title">${tr("Zeitfenster")}</h3>
           <button class="with-icon" data-action="app-times-add">${uiIcon("plus", "+")} ${tr("Zeitfenster")}</button></div>
@@ -3483,6 +3828,10 @@ class TC002ControlCenterPanel extends HTMLElement {
     } else {
       const condition = visibility.conditions[Number(index)];
       condition[field] = input.value;
+      if (field === "entity") {
+        const list = this.root.getElementById(`visibility-values-${index}`);
+        if (list) list.innerHTML = stateOptions(condition.entity, this._hass?.states?.[condition.entity], escape);
+      }
       if (field === "operator") {
         this.renderAppTimes(`[data-visibility-condition="${index}"] [data-app-visibility-field="operator"]`);
       }
@@ -3667,8 +4016,12 @@ class TC002ControlCenterPanel extends HTMLElement {
     this.onlineIcons = {};
     this.iconSearch = null;
     this.iconCategory = "all";
-    this.showLayoutDialog(iconPicker());
+    this.iconPageLimit = 28;
+    const current = this.layoutDraft?.regions.find((region) => region.id === this.iconEdit);
+    this.iconLibrarySize = current?.icon_size || 8;
+    this.showLayoutDialog(iconPicker(this.iconLibrarySize));
     this.renderLocalIcons();
+    void loadSharedOfflineIcons().then(() => this.renderLocalIcons());
   }
 
   openIconDesigner(icon = null) {
@@ -3749,19 +4102,30 @@ class TC002ControlCenterPanel extends HTMLElement {
     const searchKey = (value) => value.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replaceAll("ß", "ss");
     const words = searchKey(input.value.trim()).split(/[\s-]+/).filter(Boolean);
     const items = Object.entries({ ...offlineIcons, ...this.iconLibrary })
-      .filter(([, bitmap]) => (this.iconCategory === "all" || (bitmap.category || "own") === this.iconCategory ||
+      .filter(([key, bitmap]) => (this.iconLibrarySize !== 6 || !offlineIcons[key] || smallStatusIcons.has(key)) &&
+        (this.iconCategory === "all" || (bitmap.category || "own") === this.iconCategory ||
         (this.iconCategory === "home" && homeIconCategories.includes(bitmap.category)) ||
         (this.iconCategory === "animated" && bitmap.frames) ||
         (this.iconCategory === "colorful" && new Set(bitmap.pixels.filter((color) => color !== null)).size > 1)) &&
         words.every((word) => searchKey(`${bitmap.name} ${bitmap.tags || ""}`).includes(word)));
+    if (!words.length && this.iconCategory === "all") {
+      const priority = [...new Set([...(this.recentIcons ?? []), ...featuredIcons])];
+      const ranks = new Map(priority.map((key, index) => [key, index]));
+      const rank = (key) => ranks.get(key) ?? (this.iconLibrary[key] ? priority.length : priority.length + 1);
+      items.sort(([a], [b]) => rank(a) - rank(b));
+    }
     this.root.getElementById("icon-count").textContent = tr("{0} Motive", items.length);
     for (const button of this.root.querySelectorAll('[data-action="icon-category"]')) {
       button.setAttribute("aria-pressed", String(button.dataset.key === this.iconCategory));
     }
-    this.root.getElementById("icon-results").innerHTML = iconTiles(items, escape);
+    for (const button of this.root.querySelectorAll('[data-action="icon-library-size"]')) {
+      button.setAttribute("aria-pressed", String(Number(button.dataset.key) === this.iconLibrarySize));
+    }
+    this.root.getElementById("icon-results").innerHTML = iconTiles(items.slice(0, this.iconPageLimit), escape);
+    this.root.querySelector('[data-action="icon-local-more"]').hidden = this.iconPageLimit >= items.length;
     for (const canvas of this.root.getElementById("icon-results").querySelectorAll("[data-icon-preview]")) {
       const icon = offlineIcons[canvas.dataset.iconPreview] || this.iconLibrary[canvas.dataset.iconPreview];
-      drawIconBitmap(canvas.getContext("2d"), icon, [0, 0, 16, 16], null, icon.variants ? 12 : Math.min(12, Math.max(icon.width, icon.height)));
+      drawIconBitmap(canvas.getContext("2d"), icon, [0, 0, 16, 16], null, icon.variants ? this.iconLibrarySize : Math.min(12, Math.max(icon.width, icon.height)));
     }
   }
 
@@ -3783,23 +4147,26 @@ class TC002ControlCenterPanel extends HTMLElement {
     }
   }
 
-  addIcon(bitmap) {
+  addIcon(bitmap, nativeSize = null) {
     const before = this.editorSnapshot();
-    let region = this.draft.regions.find((item) => item.id === this.iconEdit && item.type === "icon");
+    let region = this.layoutDraft.regions.find((item) => item.id === this.iconEdit && item.type === "icon");
     if (!region) {
-      const reason = layoutBudget(this.draft, { type: "icon", bitmap }).reason;
+      const reason = layoutBudget(this.layoutDraft, { type: "icon", bitmap }).reason;
       if (reason) throw new Error(reason);
       const longest = Math.max(bitmap.width, bitmap.height);
-      const size = (longest <= 8 ? 8 : longest <= 12 ? 12 : 0);
-      const width = Math.max(bitmap.width, size), height = Math.max(bitmap.height, size);
+      const size = nativeSize ?? (longest <= 8 ? 8 : longest <= 12 ? 12 : 0);
+      const width = nativeSize ?? Math.max(bitmap.width, size), height = nativeSize ?? Math.max(bitmap.height, size);
       region = { id: newRegionId(), type: "icon", entity: "", color: "#FFFFFF",
         icon_size: size, box: [0, Math.floor((HEIGHT - height) / 2), width, height] };
-      this.draft.regions.push(region);
+      this.layoutDraft.regions.push(region);
     }
     const { name, width, height, pixels, source, variants, frames } = bitmap;
     const selectedBitmap = copy({ name, width, height, pixels, source, ...(variants ? { variants } : {}), ...(frames ? { frames } : {}) });
     if (this.iconEditRule !== null) this.editableRules(region)[this.iconEditRule].effects.bitmap = selectedBitmap;
-    else region.bitmap = selectedBitmap;
+    else {
+      region.bitmap = selectedBitmap;
+      if (nativeSize !== null) resizeIconRegion(region, nativeSize);
+    }
     this.selected = region.id;
     this.rememberEditorEdit(before);
     this.root.getElementById("panel-dialog").close();
@@ -3834,8 +4201,17 @@ class TC002ControlCenterPanel extends HTMLElement {
       await this.loadOnlineIcons(action === "icon-search");
       return;
     }
-    if (action === "icon-category") {
-      this.iconCategory = key;
+    if (action === "icon-local-more") {
+      const start = this.iconPageLimit;
+      this.iconPageLimit += 28;
+      this.renderLocalIcons();
+      this.root.querySelectorAll('#icon-results [data-action="icon-choice"]')[start]?.focus();
+      return;
+    }
+    if (action === "icon-category" || action === "icon-library-size") {
+      if (action === "icon-category") this.iconCategory = key;
+      else this.iconLibrarySize = Number(key);
+      this.iconPageLimit = 28;
       this.renderLocalIcons();
       return;
     }
@@ -3855,18 +4231,22 @@ class TC002ControlCenterPanel extends HTMLElement {
         this.renderLocalIcons();
       } else if (action === "icon-choice") {
         const icon = offlineIcons[key] || this.iconLibrary[key] || this.onlineIcons[key];
+        if (!icon) return;
+        if (offlineIcons[key] || this.iconLibrary[key]) {
+          this.recentIcons = [key, ...(this.recentIcons ?? []).filter((id) => id !== key)].slice(0, 8);
+        }
         if (icon.frames || this.onlineIcons[key]) {
           this.showIconCandidate(icon);
           this.root.querySelector('#icon-selected [data-action="icon-use"]')?.focus();
         }
-        else this.addIcon(icon);
+        else this.addIcon(icon, offlineIcons[key] ? this.iconLibrarySize : null);
         this.iconMessage("");
       } else if (action === "icon-use" && this.iconPicked) {
-        this.addIcon(this.iconPicked);
+        this.addIcon(this.iconPicked, this.iconPicked.category ? this.iconLibrarySize : null);
       } else if (action === "icon-store" && this.iconPicked) {
         const { key: id, bitmap } = await this.call("icon_save", { bitmap: this.iconPicked });
         this.iconLibrary[id] = bitmap;
-        if (this.root.getElementById("panel-dialog").open) this.addIcon(bitmap);
+        if (this.root.getElementById("panel-dialog").open) this.addIcon(bitmap, this.iconPicked.category ? this.iconLibrarySize : null);
       } else if (action === "icon-delete") {
         const dialog = this.root.getElementById("panel-dialog");
         dialog.close();
@@ -3923,10 +4303,11 @@ class TC002ControlCenterPanel extends HTMLElement {
     try {
       const prepared = await this.call(action, args);
       if (!dialog.open || dialog.firstElementChild !== origin) return;
-      this.layoutShare = { prepared };
+      this.layoutShare = { prepared, key: args.key, page: 0 };
       this.updateLayoutSample();
       this.layoutScroll.clear();
-      this.showLayoutDialog(layoutMapping(prepared, this._hass?.states || {}, escape, Boolean(this.warningLayout)));
+      this.showLayoutDialog(layoutMapping(prepared, this._hass?.states || {}, escape, Boolean(this.warningLayout), args.key));
+      this.paint();
       this.scheduleChartPreview();
     } finally {
       this.layoutBusy = false;
@@ -3935,11 +4316,61 @@ class TC002ControlCenterPanel extends HTMLElement {
 
   updateLayoutSample() {
     const { prepared } = this.layoutShare;
+    this.layoutShare.document = layoutDocument(prepared);
     if (prepared.examples?.length) {
       this.layoutShare.sample = templateExample({ ...prepared.file, examples: prepared.examples }, prepared.choices);
-      const note = this.root.querySelector("[data-layout-example]");
-      if (note) note.hidden = prepared.choices.every(Boolean);
     }
+  }
+
+  layoutImportPage(document) {
+    const page = this.layoutShare.page ?? 0;
+    return page ? document.pages?.[page - 1] ?? document : document;
+  }
+
+  paintLayoutMapping() {
+    const { prepared, page } = this.layoutShare;
+    const states = this._hass?.states || {};
+    const current = this.layoutImportPage(this.layoutShare.document);
+    const dialog = this.root.getElementById("panel-dialog");
+    for (const button of dialog.querySelectorAll('[data-action="layout-preview-page"]')) {
+      button.setAttribute("aria-pressed", String(Number(button.dataset.key) === page));
+    }
+    let incomplete = false;
+    prepared.file.bindings.forEach((binding, index) => {
+      const entity = prepared.choices[index];
+      const state = states[entity];
+      const valid = validLayoutSource(binding, entity, state);
+      if (binding.required && !valid) incomplete = true;
+      const feeds = current.regions.filter((region) => region.entity === entity && region.attribute?.startsWith("tc002_"));
+      const available = feeds.map((region) => this.chartPreview.get(chartKey(entity, region.attribute))?.data);
+      let label = "";
+      if (!entity) label = prepared.examples?.length ? tr("Beispielwert") : tr("Keine Entität zugeordnet");
+      else if (!valid || ["unknown", "unavailable"].includes(state.state)) label = tr("Entität liefert gerade keinen Wert");
+      else if (available.some((feed) => !feed)) label = tr("Lade Daten …");
+      else if (available.some((feed) => feed.status !== "ready")) label = tr("Auf dieser Seite fehlen Daten");
+      else label = tr("Werte aus Home Assistant");
+      const status = dialog.querySelector(`[data-layout-source-status="${index}"]`);
+      if (status && status.textContent !== label) status.textContent = label;
+    });
+    for (const button of dialog.querySelectorAll('[data-action="layout-import-draft"], [data-action="layout-import-template"]')) {
+      button.disabled = incomplete;
+    }
+    const detail = dialog.querySelector("[data-layout-details]");
+    const notes = current.regions.flatMap((region) => {
+      if (region.type === "chart") {
+        const window = { 60: tr("1 Stunde"), 360: tr("6 Stunden"), 1440: tr("24 Stunden") }[region.window];
+        return [region.chart_type === "bar" ? tr("Spitze je Intervall · {0}", window) : tr("Verlauf · {0}", window)];
+      }
+      if (region.type === "bar") {
+        const binding = prepared.file.bindings.find((item) => item.regions.includes(page ? `${page}/${region.id}` : region.id));
+        const unit = region.scale_unit || binding?.unit;
+        const range = tr("Skala {0}–{1}{2}", region.min, region.max, unit ? " " + unit : "");
+        return [binding?.label ? tr("{0} · {1}", prepared.examples ? tr(binding.label) : binding.label, range) : range];
+      }
+      return [];
+    });
+    const label = [...new Set(notes)].join(" · ");
+    if (detail && detail.textContent !== label) detail.textContent = label;
   }
 
   async performLayoutShare(action, key) {
@@ -4001,7 +4432,8 @@ class TC002ControlCenterPanel extends HTMLElement {
         if (this.dirty) {
           dialog.close();
           if (!await this.discardChanges(this.warningLayout ? tr("am Layout der Benachrichtigung") : tr("der App"))) {
-            this.showLayoutDialog(layoutMapping(prepared, this._hass?.states || {}, escape, Boolean(this.warningLayout)));
+            this.showLayoutDialog(layoutMapping(prepared, this._hass?.states || {}, escape, Boolean(this.warningLayout), this.layoutShare.key));
+            this.paint();
             return;
           }
         }
@@ -4011,8 +4443,9 @@ class TC002ControlCenterPanel extends HTMLElement {
             throw new Error(tr("Gib gültige Home-Assistant-Entitäts-IDs ein."));
           }
           const before = this.editorSnapshot();
-          this.draft = { ...copy(layoutDocument(prepared)), name: this.draft.name, duration: 0 };
-          this.selected = this.draft.regions[0]?.id;
+          const page = this.layoutImportPage(layoutDocument(prepared));
+          this.draft = { ...copy(page), pages: [], name: this.draft.name, duration: 0 };
+          this.selected = this.layoutDraft.regions[0]?.id;
           this.warningLayout.followsTrigger = false;
           this.rememberEditorEdit(before);
           if (dialog.open) dialog.close();
@@ -4158,7 +4591,9 @@ class TC002ControlCenterPanel extends HTMLElement {
       if (action === "test") {
         if (this.warningLayout) {
           await this.call("warning_test", { warning: { layout: this.draft, wake: this.warningDraft.wake } });
-        } else await this.call("test", { document: this.draft });
+        } else await this.call("test", { document: {
+          ...this.layoutDraft, pages: [], name: this.draft.name, palette: this.draft.palette || "",
+        } });
         this.notice(tr("Uhrtest angenommen · 5 Sekunden Anzeigedauer."));
       } else if (action === "delete") {
         if (this.key) {
@@ -4197,6 +4632,7 @@ class TC002ControlCenterPanel extends HTMLElement {
     this.key = key;
     this.revision = record.revision;
     this.draft = copy(record.draft);
+    this.editorPage = Math.min(this.editorPage || 0, this.draft.pages?.length || 0);
     this.dirty = false;
     this.editorHistory.clean = this.editorSignature();
     this.editorHistory.group = null;

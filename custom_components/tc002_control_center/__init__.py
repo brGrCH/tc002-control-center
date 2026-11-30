@@ -25,6 +25,7 @@ from .templates import BUILTIN_TEMPLATES
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _LOGGER = logging.getLogger(__name__)
+PLATFORMS = ("sensor", "binary_sensor", "switch")
 
 
 def _asset_path(hass) -> str:
@@ -52,6 +53,8 @@ async def async_setup_entry(hass, entry) -> bool:
     if not await mqtt.async_wait_for_mqtt_client(hass):
         raise ConfigEntryNotReady(localize("Die MQTT-Integration ist noch nicht verfügbar.", getattr(hass.config, "language", "")))
     runtime = ClockRuntime(hass, entry, _clock_client(hass, entry))
+    entry.runtime_data = runtime
+    panel_registered = False
     try:
         await runtime.async_start()
         await panel_custom.async_register_panel(
@@ -59,15 +62,21 @@ async def async_setup_entry(hass, entry) -> bool:
             sidebar_title=NAME, sidebar_icon="mdi:dots-grid", module_url=f"{_asset_path(hass)}/panel.js",
             embed_iframe=False, require_admin=True, config_panel_domain=DOMAIN,
         )
+        panel_registered = True
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
+        if panel_registered:
+            frontend.async_remove_panel(hass, PANEL_PATH)
         await runtime.async_stop()
+        entry.runtime_data = None
         raise
-    entry.runtime_data = runtime
     return True
 
 
 async def async_unload_entry(hass, entry) -> bool:
     """Remove listeners and sidebar without changing the contents of the clock."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     await entry.runtime_data.async_stop()
     frontend.async_remove_panel(hass, PANEL_PATH)
     entry.runtime_data = None
@@ -104,13 +113,15 @@ async def async_remove_entry(hass, entry) -> None:
     vol.Required("type"): f"{DOMAIN}/command",
     vol.Required("action"): vol.In(("state", "screen", "save", "publish", "delete", "delete_draft", "test", "rotation_order",
                                    "rotation_visibility", "rotation_show", "rotation_fix", "rotation_resume", "rotation_timing",
-                                   "rotation_duration", "display_edit", "indicator_edit", "plan_save",
+                                   "rotation_duration", "profile", "kitchen_timer", "display_edit", "indicator_edit", "plan_save",
                                    "warning_save", "warning_delete", "warning_ack", "warning_test",
                                    "warning_sounds", "warning_sound_test", "inputs_save", "inputs_navigation", "sync_now",
                                    "layout_prepare", "layout_export", "layout_import", "layout_thumbnails", "native_prepare", "template_save", "template_delete",
-                                   "backup_export", "backup_preview", "backup_restore", "backup_resume", "backup_rollback", "backup_upload",
-                                   "icon_list", "icon_save", "icon_delete", "chart_preview", "app_config_read", "app_config_save")),
+                                   "backup_export", "package_export", "backup_preview", "backup_restore", "backup_resume", "backup_rollback", "backup_upload",
+                                   "icon_list", "icon_save", "icon_delete", "palette_save", "chart_preview", "app_config_read", "app_config_save")),
     vol.Optional("key"): str,
+    vol.Optional("profile_kind"): vol.In(("inputs",)),
+    vol.Optional("profile_action"): vol.In(("save", "apply", "delete")),
     vol.Optional("language", default="en"): str,
     vol.Optional("revision", default=0): vol.All(int, vol.Range(min=0)),
     vol.Optional("document"): dict,
@@ -132,6 +143,8 @@ async def async_remove_entry(hass, entry) -> None:
     vol.Optional("choices", default=list): [str],
     vol.Optional("include_entities", default=False): bool,
     vol.Optional("bitmap"): dict,
+    vol.Optional("palette", default=dict): dict,
+    vol.Optional("package_selection", default=dict): dict,
     vol.Optional("queries", default=list): [dict],
     vol.Optional("apps_version"): str,
     vol.Optional("app_config", default=dict): dict,
@@ -170,6 +183,8 @@ async def async_handle_command(hass, connection, message) -> None:
             case "test":
                 await runtime.async_test(message.get("document"))
                 result = {}
+            case "palette_save":
+                result = await runtime.async_palette(key, message.get("palette"))
             case "chart_preview":
                 result = await runtime.async_chart_preview(message["queries"])
             case "app_config_read":
@@ -184,6 +199,10 @@ async def async_handle_command(hass, connection, message) -> None:
                 result = await runtime.async_show_app(key, fix=action == "rotation_fix")
             case "rotation_resume":
                 result = await runtime.async_resume_rotation()
+            case "profile":
+                result = await runtime.async_profile(message.get("profile_action"), key or "")
+            case "kitchen_timer":
+                result = await runtime.async_kitchen_timer(key)
             case "rotation_timing":
                 result = await runtime.async_edit_timing(message["timing"])
             case "rotation_duration":
@@ -231,6 +250,8 @@ async def async_handle_command(hass, connection, message) -> None:
             case "backup_export":
                 result = await runtime.backup.async_export(message["include_entities"],
                                                            include_native=message["backup_include_native"])
+            case "package_export":
+                result = await runtime.backup.async_export_package(key, message["package_selection"], message["include_entities"])
             case "backup_preview":
                 result = await runtime.backup.async_preview(message.get("shared", {}))
             case "backup_upload":

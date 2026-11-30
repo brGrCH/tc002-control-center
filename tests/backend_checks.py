@@ -64,7 +64,7 @@ fake_module('homeassistant', __path__=[])
 fake_module('homeassistant.components', mqtt=SimpleNamespace(is_connected=lambda _hass: True))
 recorder_module = fake_module('homeassistant.components.recorder', get_instance=lambda hass: vars(hass)['recorder'],
                               history=SimpleNamespace(get_significant_states=None))
-fake_module('homeassistant.core', callback=lambda function: function)
+fake_module('homeassistant.core', Context=object, callback=lambda function: function)
 fake_module('homeassistant.exceptions', HomeAssistantError=RuntimeError)
 fake_module('homeassistant.helpers', __path__=[])
 fake_module('homeassistant.helpers.dispatcher', async_dispatcher_send=lambda hass, signal, data: hass.input_events.append((signal, data)))
@@ -480,6 +480,14 @@ async def test_schedule():
     assert (target['rule'], target['phase'], target['value']) == ('overnight-off', 'start', False)
     assert schedule.due_changes(window + [overlap], at(28, 2))['power'] == (target['marker'], False)
     assert schedule.normalize_plan(plan) == plan
+    rules = [plan['rules'][0] | {'id': f'window-{index}'} for index in range(schedule.MAX_WEEKLY_RULES + 1)]
+    assert schedule.normalize_plan(plan | {'rules': rules[:-1]})['rules'] == rules[:-1]
+    try:
+        schedule.normalize_plan(plan | {'rules': rules})
+    except schedule.InvalidSchedule as error:
+        assert str(schedule.MAX_WEEKLY_RULES) in str(error)
+    else:
+        raise AssertionError('accepted a weekly schedule above the rule limit')
 
     clock = RotationClock()
     states = {'sensor.lux': SimpleNamespace(state='150', attributes={'unit_of_measurement': 'lx'})}
@@ -987,11 +995,15 @@ async def test_inputs():
     clock = RotationClock()
     clock.settings |= {'volume': 35, 'blockNavigation': False}
     ha_actions = []
+    action_contexts = []
+    logbook_events = []
 
-    async def service_call(domain, service, data, *, blocking):
+    async def service_call(domain, service, data, *, blocking, context):
         ha_actions.append((domain, service, data, blocking))
+        action_contexts.append(context)
 
     hass = SimpleNamespace(states={}, input_events=[], services=SimpleNamespace(async_call=service_call),
+                           bus=SimpleNamespace(async_fire=lambda event, data, *, context: logbook_events.append((event, data, context))),
                            config_entries=SimpleNamespace(async_update_entry=lambda entry, *, options: setattr(entry, 'options', options)))
     entry = SimpleNamespace(entry_id='input', data={'uid': clock.uid}, options={},
                             async_create_background_task=lambda hass, coro, name: asyncio.create_task(coro))
@@ -1064,6 +1076,9 @@ async def test_inputs():
     await app._input_job
     assert hass.input_events[-1][1]['gesture'] == 'left_hold'
     assert ha_actions[-1] == ('scene', 'turn_on', {'entity_id': 'scene.desk'}, True)
+    assert logbook_events == [(runtime.EVENT_INPUT_ACTION, action[2], context)
+                              for action, context in zip(ha_actions, action_contexts, strict=True)]
+    assert len(set(action_contexts)) == len(ha_actions)
     assert (await app.async_set_input_navigation(True, False))['controls']['blocked'] is True
     assert entry.options['navigation_owned'] is True
     try:
@@ -1539,6 +1554,18 @@ def test_localization():
     assert stock == original
     assert localization.localize_panel_result(stock, 'layout_export', 'de-CH', builtin_template=True) == original
     assert localization.localize_panel_result(stock, 'layout_export', 'en', builtin_template=False) == original
+    for key, item in templates.BUILTIN_TEMPLATES.items():
+        metadata = templates.bundled_template(key, item)
+        assert metadata["description"] in localization.ENGLISH, key
+    export = localization.localize_panel_result(
+        templates.BUILTIN_TEMPLATES["energy-trio"], "layout_export", "fr", builtin_template=True)
+    assert export["document"]["pages"][0]["name"] == "Battery level"
+    assert templates.BUILTIN_TEMPLATES["energy-trio"]["document"]["pages"][0]["name"] == "Akkustand"
+    calendar = templates.bundled_template("next-collection", templates.BUILTIN_TEMPLATES["next-collection"])
+    prepared = {"file": templates.BUILTIN_TEMPLATES["next-collection"], "examples": calendar["examples"]}
+    translated = localization.localize_panel_result(prepared, "layout_prepare", "en", builtin_template=True)
+    assert translated["examples"][0]["feeds"]["tc002_calendar_summary"]["value"] == "PAPER"
+    assert prepared["examples"][0]["feeds"]["tc002_calendar_summary"]["value"] == "PAPIER"
 
 
 def test_region_rules():
@@ -1612,15 +1639,14 @@ def test_region_rules():
 
 def test_large_fonts_and_template_gallery():
     templates = import_module('tc002_control_center.templates')
-    from tc002_control_center.raster_fonts import PIXEL_GLYPHS, RASTER_FONTS
+    from tc002_control_center.raster_fonts import FIT_FONTS, PIXEL_GLYPHS, RASTER_FONTS, fit_text, raster_text, text_size
 
     def luminance(color):
         channels = [int(color[position:position + 2], 16) / 255 for position in (1, 3, 5)]
         linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in channels]
         return sum(channel * weight for channel, weight in zip(linear, (.2126, .7152, .0722), strict=True))
 
-    def assert_fits(key, region, value):
-        font = region['font']
+    def assert_fits(key, region, value, font):
         glyphs = PIXEL_GLYPHS.get(RASTER_FONTS.get(font, font))
         if not glyphs:
             return
@@ -1656,15 +1682,45 @@ def test_large_fonts_and_template_gallery():
     background_palette = {item['color'] for item in collection.TC002_PALETTE['background']}
     accent_palette = {item['color'] for item in collection.TC002_PALETTE['accent']}
     assert len(background_palette) == 8 and len(accent_palette) == 9 and not background_palette & accent_palette
-    assert len(designed) == 36 and len(templates.BUILTIN_TEMPLATES) == 40
-    assert sum(item.get('value_count') == 2 for item in summaries.values()) == 12
-    assert sum(item.get('value_count') == 3 for item in summaries.values()) == 5
-    for key in ('climate-dual-bars', 'air-humidity-bars', 'solar-battery-bars', 'solar-load-bars'):
-        file = templates.BUILTIN_TEMPLATES[key]
-        assert summaries[key]['value_count'] == 2
-        assert all(len(binding['regions']) == 2 for binding in file['bindings'])
-        assert sum(region['type'] == 'bar' for region in file['document']['regions']) == 2
+    assert len(designed) == 36 and len(templates.BUILTIN_TEMPLATES) == 43
+    assert {tier: sum(item.get("tier") == tier for item in summaries.values())
+            for tier in ("start", "variant", "merged")} == {"start": 28, "variant": 12, "merged": 3}
     for key, file in templates.BUILTIN_TEMPLATES.items():
+        document = file["document"]
+        for index, page in enumerate((document, *document.get("pages", [])), 1):
+            texts = [region for region in page["regions"] if region["type"] == "text"]
+            graphics = [region for region in page["regions"] if region["type"] in ("icon", "bar", "chart")]
+            for text in texts:
+                x, y, width, height = text["box"]
+                for graphic in graphics:
+                    gx, gy, gw, gh = graphic["box"]
+                    assert max(gx - x - width, x - gx - gw, gy - y - height, y - gy - gh) >= 1, (
+                        key, index, text["id"], graphic["id"],
+                    )
+    climate = templates.apply_choices(templates.BUILTIN_TEMPLATES["climate-dual-bars"], ["sensor.temp", "sensor.rh"])[1]
+    scales = [region for region in climate["regions"] if region["type"] == "bar"]
+    assert [(r["entity"], r["min"], r["max"], r["box"]) for r in scales] == [
+        ("sensor.temp", 10, 34, [0, 14, 25, 2]), ("sensor.rh", 0, 100, [27, 14, 25, 2]),
+    ]
+    climate_readings = {"sensor.temp": ("21.7", "°C"), "sensor.rh": ("44", "%")}
+    celsius = model.build_payload(climate, climate_readings.get)
+    climate_readings["sensor.temp"] = ("71.06", "°F")
+    assert model.build_payload(climate, climate_readings.get) == celsius
+    climate_readings["sensor.rh"] = ("unavailable", "%")
+    by_id = {region["id"]: region for region in model.build_payload(climate, climate_readings.get)["layout"]["regions"]}
+    assert "humidity-scale" not in by_id and "temperature-scale" in by_id
+    solar = templates.apply_choices(templates.BUILTIN_TEMPLATES["solar-load-bars"], ["sensor.pv", "sensor.load"])[1]
+    readings = {"sensor.pv": ("1.2", "kW"), "sensor.load": ("500", "W")}
+    assert next(r["text"] for r in model.build_payload(solar, readings.get)["layout"]["regions"] if r["id"] == "net") == "+700W"
+    readings["sensor.load"] = ("2000", "W")
+    assert next(r["text"] for r in model.build_payload(solar, readings.get)["layout"]["regions"] if r["id"] == "net") == "-800W"
+    for key in ("air-trio", "energy-trio", "weather-trio", "comfort-zones", "triple-values"):
+        assert len(templates.BUILTIN_TEMPLATES[key]["document"]["pages"]) == 1
+    paired = templates.BUILTIN_TEMPLATES["dual-bars"]["document"]["regions"]
+    assert {(region["min"], region["max"]) for region in paired if region["type"] == "bar"} == {(0, 100)}
+    for key, file in templates.BUILTIN_TEMPLATES.items():
+        if key in templates.READY_TEMPLATES:
+            continue
         design = templates.bundled_template(key, file)
         document = file['document']
         assert document['background'] == '#000000' and 'background_gradient' not in document, key
@@ -1677,11 +1733,18 @@ def test_large_fonts_and_template_gallery():
             assert used.isdisjoint(area), (key, region['id'])
             used.update(area)
             if kind in ('bar', 'chart'):
-                assert len(region['gradient']['stops']) == 3, (key, region['id'])
+                assert len(region['gradient']['stops']) in (2, 3), (key, region['id'])
             if kind == 'text':
-                assert region['align'] == 'center' and region['font'] in {
-                    'matrix-chunky6', 'matrix-chunky8', 'chunky-display-10', 'chunky-display-14'}, key
-        if key in designed:
+                assert region['align'] == 'center' and region['font'] in FIT_FONTS and region['fit_text'], key
+            if kind == 'icon':
+                size = region['icon_size']
+                bitmap = region['bitmap']
+                assert size in (8, 12) and width == size, (key, region['id'])
+                assert height == size or (height == size - 2 and region.get("valign") == "start"
+                                          and all(pixel is None for pixel in bitmap["pixels"][height * size:])), (key, region['id'])
+                assert (bitmap['width'], bitmap['height']) == (size, size), (key, region['id'])
+                assert len(bitmap['pixels']) == size ** 2 and any(pixel is None for pixel in bitmap['pixels'])
+        if key in designed and key not in ('dual-bars', 'triple-values'):
             assert summaries[key]['designed'] and summaries[key]['description']
             assert any(len({pixel for pixel in region['bitmap']['pixels'] if pixel is not None}) > 1
                        for region in document['regions'] if region['type'] == 'icon'), key
@@ -1702,10 +1765,28 @@ def test_large_fonts_and_template_gallery():
             if region['type'] != 'text':
                 continue
             rendered = by_id[region['id']]
-            value = rendered.get('text', region['text'])
-            if region['font'] in RASTER_FONTS and region['entity']:
-                value = model.format_entity_number(examples[region['entity']]['state'], region['decimals'])
-            assert_fits(key, region, value)
+            rules = model.region_rules(region)
+            entity = region['entity']
+            sample_state = examples[entity]['state'] if entity else None
+            rule_text = next((rule['effects']['text'] for rule in rules
+                              if rule['threshold'] == sample_state and 'text' in rule['effects']), None)
+            if rule_text is not None:
+                value = rule_text
+            elif entity:
+                reading = model._region_reading(region, (sample_state, units[entity]),
+                                                lambda source: (examples[source]["state"], units[source]), None, series)
+                state, unit = model._display_reading(region, reading)
+                value = model._reading_text(region, state, unit, region['decimals'])
+            else:
+                value = region['text']
+            width, height = region['box'][2:]
+            fitted, font = fit_text(value, region['font'], width, height)
+            assert fitted == value, (key, region['id'], value, fitted)
+            assert_fits(key, region, value, font)
+            if region['font'] in RASTER_FONTS:
+                assert rendered['draw'][0][2:] == raster_text(value, font, region['align'], width, height), (key, region['id'])
+            else:
+                assert (rendered['text'], rendered['font']) == (value, font), (key, region['id'])
             foregrounds = {rendered['color'], region['color'], *(stop['color'] for stop in region.get('gradient', {}).get('stops', [])),
                            *(rule['effects']['color'] for rule in region.get('rules', []) if 'color' in rule['effects'])}
             for foreground in foregrounds:
@@ -1716,19 +1797,36 @@ def test_large_fonts_and_template_gallery():
             paused = model.build_payload(document, lambda entity: ('off' if entity == entities[1] else '84', units[entity]))
             assert not any('icon' in region for region in paused['layout']['regions'])
 
-    for key, test_values in {
-        'temperature-zones': {'indoor': '23.6°C', 'outdoor': '-18.5°C'},
-        'power-compare': {'solar': '12345W', 'load': '10000W'},
-        'energy-meter': {'power': '-12345W', 'total': '123456.7'},
-        'weather-trio': {'temperature': '-24°', 'humidity': '100%', 'rain': '162.5'},
-        'air-trio': {'co2': '10000ppm', 'temperature': '-18.5°C', 'humidity': '100%'},
-        'energy-trio': {'solar': '12345W', 'load': '12345W', 'battery': '100%'},
-        'climate-duet': {'temperature': '-18.5°C', 'humidity': '100%'},
-        'energy-dual': {'power': '12345W', 'battery-value': '100%'},
+    for key, samples in {
+        'temperature-zones': [("23.6", "°C"), ("-18.5", "°C")],
+        'power-compare': [("12345", "W"), ("10", "kW")],
+        'energy-meter': [("-12345", "W"), ("123456.7", "kWh")],
+        'weather-trio': [("-24", "°C"), ("100", "%"), ("162.5", "mm")],
+        'air-trio': [("10000", "ppm"), ("-18.5", "°C"), ("100", "%")],
+        'energy-trio': [("12345", "W"), ("12.345", "kW"), ("100", "%")],
+        'climate-duet': [("-18.5", "°C"), ("100", "%")],
+        'energy-dual': [("12345", "W"), ("100", "%")],
     }.items():
-        for region in templates.BUILTIN_TEMPLATES[key]['document']['regions']:
-            if region['id'] in test_values:
-                assert_fits(key, region, test_values[region['id']])
+        choices = [f"sensor.value_{index}" for index in range(len(samples))]
+        document = templates.apply_choices(templates.BUILTIN_TEMPLATES[key], choices)[1]
+        read = dict(zip(choices, samples, strict=True)).get
+        rendered = model.build_payload(document, read)['layout']['regions']
+        for region in rendered:
+            if 'text' in region:
+                assert not region['text'].endswith('...'), (key, region)
+                assert text_size(region['text'], region['font'])[0] <= region['box'][2], (key, region)
+    document = templates.apply_choices(templates.BUILTIN_TEMPLATES['solar-arc'], ['sensor.solar'])[1]
+    for unit, value, values in (("W", "1250", [0, 480, 1250]), ("kW", "1.25", [0, .48, 1.25])):
+        equivalent = model.build_payload(document, lambda _: (value, unit),
+                                         series={("sensor.solar", 360): {"values": values}})
+        if unit == "W":
+            solar_watts = equivalent
+        else:
+            assert equivalent == solar_watts
+    document = templates.apply_choices(templates.BUILTIN_TEMPLATES['solar-load-bars'], ['sensor.solar', 'sensor.load'])[1]
+    watts = model.build_payload(document, lambda _: ("1000", "W"))
+    kilowatts = model.build_payload(document, lambda _: ("1", "kW"))
+    assert watts == kilowatts
 
     energy = templates.BUILTIN_TEMPLATES['energy-trio']
     states = [SimpleNamespace(entity_id='sensor.power', attributes={'device_class': 'power', 'unit_of_measurement': 'W'}),
@@ -1738,11 +1836,62 @@ def test_large_fonts_and_template_gallery():
     assert [binding['label'] for binding in prepared['file']['bindings']] == ['Solarleistung', 'Stromverbrauch', 'Akkustand']
     choices = ['sensor.pv', 'sensor.load', 'sensor.battery']
     file, document = templates.apply_choices(prepared['file'], choices)
-    assert [region['entity'] for region in document['regions'] if region['entity']] == choices
+    assert {region["entity"] for page in (document, *document["pages"]) for region in page["regions"]
+            if region["entity"]} == set(choices)
     assert templates.prepare_file(file, states + [SimpleNamespace(entity_id=key, attributes=states[0].attributes)
                                                   for key in choices[:2]])['choices'] == choices
     assert [binding['label'] for binding in templates.normalize_file(file, include_entities=False)['bindings']] == [
         'Solarleistung', 'Stromverbrauch', 'Akkustand']
+
+
+def test_ready_apps_and_retired_rotation():
+    from tc002_control_center import templates
+    from tc002_control_center.inputs import normalize_bindings, normalize_profiles
+
+    expected = {"hourly-weather": "weather", "now-playing": "media_player", "next-collection": "calendar"}
+    assert {key: item["bindings"][0]["domain"] for key, item in templates.BUILTIN_TEMPLATES.items()
+            if key in templates.READY_TEMPLATES} == expected
+    for key, domain in expected.items():
+        source = SimpleNamespace(entity_id=f"{domain}.home", attributes={"supported_features": 2} if domain == "weather" else {})
+        file = templates.BUILTIN_TEMPLATES[key]
+        prepared = templates.prepare_file(file, [source])
+        assert prepared["choices"] == [source.entity_id]
+        template = templates.bundled_template(key, file)
+        sample = template["examples"][0]
+        draft = templates.apply_choices(file, prepared["choices"])[1]
+        assert (len(draft.get("pages", [])) == 2) == (domain == "weather")
+
+        def reading(_entity, attribute):
+            if attribute in sample.get("attributes", {}):
+                return sample["attributes"][attribute], ""
+            value = sample.get("feeds", {}).get(attribute)
+            return (str(value["value"]), value.get("unit", "")) if value else None
+
+        for page in [draft, *draft.get("pages", [])]:
+            payload = model.build_payload(page, lambda _: (sample["state"], ""), read_attribute=reading)
+            assert all(item.get("text") != "—" for item in payload["layout"]["regions"])
+        try:
+            templates.apply_choices(file, ["sensor.wrong"])
+        except model.InvalidLayout:
+            pass
+        else:
+            raise AssertionError("A ready-made app accepted a mismatched entity")
+
+    legacy = {
+        "left": {"action": "pause_rotation", "seconds": 60},
+        "right": {"action": "sequence", "actions": [{"action": "pause_rotation"}, {"action": "next"}]},
+    }
+    profiles = normalize_profiles({"rotations": {"Abend": ["Time"]}, "active_rotation": "Abend",
+                                   "inputs": {"Alltag": legacy}, "active_inputs": "Alltag"})
+    bindings = normalize_bindings(legacy, restore=True)
+    assert bindings == {"right": {"action": "next", "target": ""}}
+    assert profiles == {"inputs": {"Alltag": bindings}, "active_inputs": "Alltag"}
+    try:
+        normalize_bindings(legacy)
+    except model.InvalidLayout:
+        pass
+    else:
+        raise AssertionError("Timed pause was accepted as a new action")
 
 
 def test_text_value_gradient():
@@ -1835,7 +1984,7 @@ def test_separator_line():
 
 
 async def test_charts():
-    from tc002_control_center.charts import chart_pixels, sample_states
+    from tc002_control_center.charts import chart_pixels, peak_states, sample_states
     from tc002_control_center.templates import apply_choices, from_document
 
     def row(timestamp, state):
@@ -1844,13 +1993,18 @@ async def test_charts():
     values = sample_states([row(0, '5'), row(600, '9'), row(1800, 'unavailable'), row(3000, '20')], 3600, 60)
     assert len(values) == 52 and (values[0], values[13], values[30], values[-1]) == (5, 9, None, 20)
     assert sample_states([row(2000, 'nan'), row(3200, '12')], 3600, 60)[0] is None
+    brief_peak = [row(0, '150'), row(100, '980'), row(110, '150')]
+    assert max(sample_states(brief_peak, 3600, 60)) == 150
+    assert list(peak_states(brief_peak, 3600, 60, 16)) == [980] + [150] * 15
+    boundaries = [row(0, '5'), row(1200, 'unavailable'), row(2400, '0'), row(3600, '9')]
+    assert list(peak_states(boundaries, 3600, 60, 3)) == [5, None, 9]
     base = {'id': 'plot', 'type': 'chart', 'entity': 'sensor.trend', 'box': [3, 2, 5, 4],
             'window': 60, 'chart_type': 'line', 'scale': 'fixed', 'min': 0, 'max': 3}
     layout = model.normalize_document({'name': 'Trend', 'regions': [base]})
     chart = layout['regions'][0]
     assert chart_pixels(chart, [0, 1, None, 3, 2]) == [0, 3, 1, 2, 3, 0, 4, 1]
     assert chart_pixels(chart | {'chart_type': 'bar'}, [0, 2, 1, 2, 3]) == [
-        0, 3, 2, 2, 2, 3, 4, 0, 4, 1, 4, 2, 4, 3,
+        0, 3, 2, 1, 2, 2, 2, 3, 4, 0, 4, 1, 4, 2, 4, 3,
     ]
     assert chart_pixels(chart | {'scale': 'auto', 'box': [0, 0, 1, 3]}, [5]) == [0, 1]
     thick = chart_pixels(chart | {'line_width': 3}, [0, 1, None, 3, 2])
@@ -2270,6 +2424,82 @@ async def test_pilot_storage_startup():
         assert registered == released and clock.requests == []
 
 
+async def test_roadmap_layouts_and_package():
+    from time import monotonic
+
+    source_state = SimpleNamespace(state="1500", attributes={"unit_of_measurement": "W", "peak": 1900, "peak_unit": "W"})
+    other = SimpleNamespace(state="200", attributes={"unit_of_measurement": "W"})
+    states = {"sensor.pv": source_state, "sensor.house": other,
+              "weather.home": SimpleNamespace(state="snowy", attributes={})}
+
+    async def executor(func, *args):
+        return func(*args)
+
+    clock = Clock()
+    app = runtime.ClockRuntime(SimpleNamespace(states=states, async_add_executor_job=executor),
+                               SimpleNamespace(entry_id="roadmap", data={"uid": clock.uid}), clock)
+    document = {
+        "name": "Solar", "palette": "Night", "hide_when_zero": "sensor.pv",
+        "duration_when": {"entity": "sensor.pv", "operator": "above", "threshold": "1000", "seconds": 25},
+        "page_interval": 3, "weather_effect": "auto", "weather_entity": "weather.home",
+        "regions": [{"id": "reading", "type": "text", "box": [0, 0, 52, 16], "entity": "sensor.pv",
+                     "attribute": "peak", "operation": "subtract", "secondary_entity": "sensor.house",
+                     "unit_auto": True, "scroll_mode": "bounce", "scroll_speed": 80, "scroll_hold": 500}],
+        "pages": [{"name": "Akku", "regions": [{"id": "reading", "type": "text", "box": [0, 0, 52, 16], "text": "Akku",
+                                              "entity": ""}]}],
+    }
+    app.palettes = {"Night": {"background": "#112233", "foreground": "#AABBCC", "accent": "#99F0EE"}}
+    canonical = model.normalize_document(document)
+    assert model.entity_ids(canonical) == set(states)
+    payload = await app.async_layout_payload(app._app_page(canonical))
+    layout = payload["layout"]
+    assert layout["backgroundColor"] == "#112233" and layout["overlay"] == "snow"
+    assert layout["regions"][0]["text"] == "1.7 kW"
+    assert layout["regions"][0]["scroll"] == {"mode": "bounce", "speed": 80, "holdMs": 500}
+    assert payload["durationMs"] == 25000
+    key = "tc2-" + "a" * 24
+    app.records = {key: {"draft": canonical, "published": canonical, "revision": 1}}
+    app.online = True
+    app._broker_connected = lambda: True
+    app._mqtt_active = key
+    assert app._update_page()
+    app._page_started = monotonic() - 4
+    assert app._update_page()
+    second = await app.async_layout_payload(app._app_page(canonical, key))
+    assert second["layout"]["regions"][0]["text"] == "Akku" and second["durationMs"] == 25000
+    app._mqtt_active = "Date"
+    assert app._update_page() and app._page_number == 0
+    shared = await app.backup.async_export_package(key, {"warnings": [], "indicators": []}, False)
+    backup = import_module("tc002_control_center.backup")
+    inspection = backup.preview_file(shared, ())
+    assert inspection["scope"] == "package" and inspection["app"] == "Solar"
+    domains = {"sensor": iter(("sensor.pv", "sensor.house")), "weather": iter(("weather.home",))}
+    choices = {row["key"]: next(domains[row["domain"]]) for row in inspection["references"]}
+    _, restored = next(iter(backup.resolve_file(shared, choices)["apps"].items()))
+    assert restored["draft"]["pages"] and restored["draft"]["regions"][0]["secondary_entity"]
+    templates = import_module("tc002_control_center.templates")
+    file = templates.from_document(canonical, states.get, kind="app", include_entities=True)
+    resolved = templates.apply_choices(file, [row["source"] for row in file["bindings"]])[1]
+    assert resolved == canonical
+    print("PASS roadmap layout pages, attribute calculation, weather, palette and package round-trip")
+
+
+def test_warning_hysteresis_and_cooldown():
+    warning = import_module("tc002_control_center.warnings")
+    definition = {"enabled": True, "entity": "sensor.number", "operator": "above", "threshold": "1200",
+                  "clear_threshold": "1000", "cooldown": 10, "hold_seconds": 3, "end": "condition", "seconds": 5,
+                  "clear_message": "OK"}
+    evaluate = lambda state, previous, now: warning.evaluate(definition, previous, (str(state), ""), now)
+    assert evaluate(1300, {}, 30) == {"matching_since": 30}
+    assert evaluate(1300, {"matching_since": 30}, 33) == {"started": 33}
+    assert evaluate(1100, {"started": 33, "ended": True}, 34) == {"started": 33, "ended": True}
+    cleared = evaluate(990, {"started": 33, "ended": True}, 35)
+    assert cleared == {"cooldown_until": 43, "cleared_at": 35}
+    retry = evaluate(1400, cleared, 36)
+    assert "started" not in evaluate(1400, retry, 42)
+    assert evaluate(1400, retry, 43) == {"started": 43}
+
+
 async def test_asset_registration_uses_manifest_version():
     registered = []
     version = json.loads((source / "manifest.json").read_text(encoding="utf-8"))["version"]
@@ -2312,7 +2542,18 @@ async def test_asset_registration_uses_manifest_version():
     component = module_from_spec(spec)
     component.__package__ = "tc002_control_center"
     spec.loader.exec_module(component)
-    hass = SimpleNamespace(http=SimpleNamespace(async_register_static_paths=register_paths))
+    async def unload_platforms(_entry, _platforms):
+        return True
+
+    async def forward_platforms(_entry, _platforms):
+        pass
+
+    hass = SimpleNamespace(
+        http=SimpleNamespace(async_register_static_paths=register_paths),
+        config_entries=SimpleNamespace(
+            async_forward_entry_setups=forward_platforms, async_unload_platforms=unload_platforms,
+        ),
+    )
     entry = SimpleNamespace(data={"host": "clock"})
     with patch.object(component, "AwtrixClient") as client, patch.object(component, "ClockRuntime", factory):
         assert await component.async_setup(hass, {})
@@ -2411,6 +2652,7 @@ if __name__ == '__main__':
     test_localization()
     test_region_rules()
     test_large_fonts_and_template_gallery()
+    test_ready_apps_and_retired_rotation()
     test_text_value_gradient()
     test_background_gradients()
     test_separator_line()
@@ -2421,5 +2663,7 @@ if __name__ == '__main__':
     asyncio.run(test_native_import_and_upload())
     asyncio.run(test_pilot_storage_startup())
     asyncio.run(test_connection_reconfiguration())
+    asyncio.run(test_roadmap_layouts_and_package())
+    test_warning_hysteresis_and_cooldown()
     asyncio.run(test_asset_registration_uses_manifest_version())
     print('PASS backend behavior, pilot storage startup, and versioned Home Assistant panel setup')

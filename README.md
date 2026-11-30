@@ -6,15 +6,15 @@ Turn Home Assistant readings into pixel apps for your Ulanzi TC002 running AWTRI
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/templates-en.png">
-  <img src="docs/images/templates-en.gif" alt="Three 52 × 16 displays show a colour-coded CO₂ history, temperature and humidity with separate bars, and a battery icon filling up as it charges.">
+  <img src="docs/images/templates-en.gif" alt="Three 52 × 16 displays show CO₂ history, separate room temperature and humidity gauges, and live solar power with battery charge.">
 </picture>
 
-Three of the 40 built-in templates, shown with example sensor readings on the TC002’s 52 × 16 pixel grid.
+Three of the 43 built-in templates, shown with example readings on the TC002’s 52 × 16 pixel grid.
 
 ## Highlights
 
 - **Live display and rotation.** See which app is on the clock. Drag tiles into order, change their duration, hide an app or schedule it by weekday, time and sensor state.
-- **Pixel editor.** Start from a template or a blank 52 × 16 canvas. Layer text, icons, bars and history charts. Bind each element to an entity and change its colour or animation with rules.
+- **Pixel editor.** Layer text, icons, gauges and history charts on a 52 × 16 canvas. Bind states or attributes, combine two readings and use rules for colours and animation. An app can have up to eight pages in one rotation slot.
 - **Icons and type.** Browse the offline icon library, search online or draw your own animated icon. Preview native clock fonts and larger Chunky lettering at pixel resolution.
 - **Notifications and indicators.** Design a notification in the same editor, choose its sound and schedule the display and audio separately. Give each of the three indicator lights its own colours and rules.
 - **Display and controls.** Set brightness manually or from a light sensor. Wake the display on motion and switch it off after a delay. Assign the buttons and rotary knob to clock functions or Home Assistant actions.
@@ -36,20 +36,25 @@ You need one TC002 running **AWTRIX NG 1.2.3 or later**, **Home Assistant Core 2
 
 Back up Home Assistant first. If you are updating, export a Control Center backup as well.
 
-### Install from the GitHub link
+### Install from the Marketplace
 
-Add the repository to your own Home Assistant Marketplace. The integration requires **Home Assistant Core 2026.11.2** or newer.
+1. Open **Settings → Marketplace**, search for **TC002 Control Center**, and open its listing. On first use, review and accept the community-content notice.
+2. Select **Install**, review the release version and confirm. Select **Set up** when it appears. If Home Assistant asks for a restart, restart it and follow the setup steps below.
 
-1. Open **Settings → Marketplace** and select **Add from link** in the upper-right corner. On first use, review and accept the community-content notice. If prompted to connect GitHub, follow the device-code instructions.
+For future releases, open **Settings → Updates** and restart Home Assistant after installing the update. [Home Assistant Marketplace guide](https://www.home-assistant.io/integrations/marketplace/)
+
+### Add from a GitHub link
+
+If the listing is missing from your Marketplace search, add the repository by link.
+
+1. In **Settings → Marketplace**, select **Add from link** in the upper-right corner. If prompted to connect GitHub, follow the device-code instructions.
 2. Paste the repository URL below and select **Add**. Home Assistant detects the repository type. If it asks for a type, choose **Integration**.
 
    ```text
    https://github.com/brGrCH/tc002-control-center
    ```
 
-3. Open **TC002 Control Center** in the Marketplace, select **Install**, review the release version and confirm. Select **Set up** when it appears. If Home Assistant asks for a restart, restart it and follow the setup steps below.
-
-For future releases, open **Settings → Updates** and restart Home Assistant after installing the update. [Home Assistant Marketplace guide](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
+3. Open the listing and continue with the installation and setup steps above.
 
 ### Install manually from a ZIP
 
@@ -62,11 +67,13 @@ Download and extract **Source code (zip)** from the [GitHub release](https://git
 
 ## Your first app
 
-1. Open **Overview & apps → Templates**. Choose **CO₂ with air quality bar** and select your CO₂ sensor. The preview shows its current reading.
-2. Open the template as an app draft. Select the number to adjust its unit or font, or select the bar to change its range and colours.
-3. Choose **Save draft**, then **Test on clock** for a five-second preview. Choose **Publish** when you want the app to join the rotation.
+Open **Overview & apps → Templates → Ready-made apps** for hourly weather, now playing and next waste collection. Select the matching Home Assistant entity and open the app as an editable draft. **Add page** keeps every page in the same rotation slot.
 
-![Dark pixel editor with the CO₂ reading selected and its entity, unit and font settings visible](docs/images/editor-en.png)
+1. Open **Overview & apps → Templates** and choose **Room climate with gauges**. Assign a temperature sensor and a humidity sensor. The preview shows their current readings.
+2. Open the template as an app draft. Select a reading to adjust its font or unit, or select a gauge to edit its own range and colours.
+3. Use **Test on clock** for a five-second preview. Save the draft to keep editing later or choose **Publish** to add it to the rotation.
+
+![Dark pixel editor with the room-climate template and temperature settings selected](docs/images/editor-en.png)
 
 ## Data and support
 

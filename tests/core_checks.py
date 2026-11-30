@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 from pathlib import Path
@@ -13,19 +14,24 @@ from unittest.mock import patch
 from homeassistant import config_entries
 from homeassistant.auth.models import User
 from homeassistant.auth.permissions.models import PermissionLookup
-from homeassistant.components import mqtt, websocket_api
+from homeassistant.components import logbook, mqtt, websocket_api
+from homeassistant.components.logbook.models import LogbookConfig, async_event_to_row
+from homeassistant.components.logbook.processor import EventProcessor
+from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.const import __version__ as CORE_VERSION
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, SupportsResponse, callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry, issue_registry
 from homeassistant.helpers.discovery_flow import DiscoveryKey
 from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
+from homeassistant.util import dt as dt_util
 
 from custom_components import tc002_control_center as integration
-from custom_components.tc002_control_center import config_flow
+from custom_components.tc002_control_center import config_flow, logbook as clock_logbook
+from custom_components.tc002_control_center.app_data import AppData
 from custom_components.tc002_control_center.client import AwtrixClient
 from custom_components.tc002_control_center.config_flow import TC002ConfigFlow
-from custom_components.tc002_control_center.const import DOMAIN
+from custom_components.tc002_control_center.const import DOMAIN, EVENT_INPUT_ACTION
 from custom_components.tc002_control_center.runtime import ClockRuntime
 
 BASELINE = "2026.11.2"
@@ -210,6 +216,44 @@ async def core_setup_after_install():
     print("PASS Core setup after Marketplace install: MQTT prefill, multiple-clock fallback and concurrent discovery")
 
 
+async def core_input_logbook():
+    """Resolve a real service state change back to the clock in Home Assistant's logbook."""
+    clock = DemoClock()
+    async with isolated_core(clock) as hass:
+        entry = await confirm_discovered_clock(hass, clock)
+        runtime = ClockRuntime(hass, entry, clock)
+        hass.data[logbook.DOMAIN] = LogbookConfig({})
+        logbook._process_logbook_platform(hass, DOMAIN, clock_logbook)
+        entity = "light.desk"
+
+        async def set_light(call):
+            hass.states.async_set(entity, "on" if call.service == "toggle" else "off", context=call.context)
+
+        hass.services.async_register("light", "toggle", set_light)
+        hass.services.async_register("light", "turn_on", set_light)
+        hass.states.async_set(entity, "off")
+        events = []
+
+        @callback
+        def record(event):
+            events.append(event)
+
+        hass.bus.async_listen(EVENT_INPUT_ACTION, record)
+        hass.bus.async_listen(EVENT_STATE_CHANGED, record)
+        await runtime._execute_input({"action": "toggle_entity", "target": entity}, 1)
+        await runtime._execute_input({"action": "dim_light", "target": entity}, 2)
+        await hass.async_block_till_done()
+
+        first_origin, first_change, second_origin, second_change = events
+        assert first_origin.context is first_change.context and second_origin.context is second_change.context
+        assert first_origin.context.id != second_origin.context.id
+        processor = EventProcessor(hass, (EVENT_INPUT_ACTION,))
+        activity = processor.humanify([async_event_to_row(event) for event in events])
+        changes = [line for line in activity if line.get("entity_id") == entity]
+        assert [line["context_name"] for line in changes] == ["Ulanzi TC002", "Ulanzi TC002"]
+    print("PASS Core logbook identifies the Ulanzi TC002 as the source of button and dial actions")
+
+
 class Connection:
     """Send commands through Core's real authenticated-connection dispatcher."""
 
@@ -293,8 +337,49 @@ async def core_websocket_and_backup():
             await runtime.async_stop()
 
 
+async def core_app_data():
+    """Exercise structured inputs through the Core response service registry."""
+    service_calls = []
+    now = dt_util.as_local(datetime.now(timezone.utc))
+    async with isolated_core(None) as hass:
+        hass.states.async_set("weather.demo", "rainy", {"temperature_unit": "°C"})
+        hass.states.async_set("calendar.collection", "off")
+
+        async def weather(call):
+            service_calls.append(call.service)
+            assert call.data == {"entity_id": "weather.demo", "type": "hourly"}
+            return {"weather.demo": {"forecast": [{
+                "datetime": (now + timedelta(hours=1)).isoformat(),
+                "temperature": 9, "precipitation_probability": 75,
+            }]}}
+
+        async def calendar(call):
+            service_calls.append(call.service)
+            assert call.data == {"entity_id": "calendar.collection", "duration": {"days": 60}}
+            return {"calendar.collection": {"events": [{
+                "summary": "Paper", "start": (now.date() + timedelta(days=2)).isoformat(),
+            }]}}
+
+        hass.services.async_register("weather", "get_forecasts", weather, supports_response=SupportsResponse.ONLY)
+        hass.services.async_register("calendar", "get_events", calendar, supports_response=SupportsResponse.ONLY)
+        readings = AppData(hass)
+        requested = {("weather.demo", "tc002_forecast_temperature_0"), ("weather.demo", "tc002_forecast_rain_0"),
+                     ("calendar.collection", "tc002_calendar_summary"), ("calendar.collection", "tc002_calendar_remaining")}
+        result = await readings.async_values(requested)
+        assert result == {
+            ("weather.demo", "tc002_forecast_temperature_0"): ("9", "°C"),
+            ("weather.demo", "tc002_forecast_rain_0"): ("75", "%"),
+            ("calendar.collection", "tc002_calendar_summary"): ("Paper", ""),
+            ("calendar.collection", "tc002_calendar_remaining"): ("2", "d"),
+        }
+        assert await readings.async_values(requested) == result and len(service_calls) == 2
+    print("PASS Core response services for hourly weather and next calendar collection")
+
+
 if __name__ == "__main__":
     assert CORE_VERSION == BASELINE, f"Expected Home Assistant Core {BASELINE}, got {CORE_VERSION}"
     asyncio.run(core_manual_setup())
     asyncio.run(core_setup_after_install())
+    asyncio.run(core_input_logbook())
     asyncio.run(core_websocket_and_backup())
+    asyncio.run(core_app_data())

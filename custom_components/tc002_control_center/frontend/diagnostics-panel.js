@@ -41,6 +41,7 @@ onLanguageChange(() => {
     <div class="surface-header"><div><h2>${tr("Verbindungen")}</h2><p class="muted">${tr("Home Assistant, MQTT und die lokale Uhr-API im Überblick.")}</p></div>
       <button data-action="diagnostics-sync" class="primary">${tr("Jetzt abgleichen")}</button></div>
     <div id="diagnostic-links" class="diagnostic-links"></div>
+    <a id="diagnostic-device-url" target="_blank" rel="noopener noreferrer" hidden>${tr("Uhr-Weboberfläche öffnen")}</a>
     <div id="diagnostic-sync"></div>
   </section>
   <section class="surface"><div class="surface-header"><div><h2>${tr("Verlauf")}</h2>

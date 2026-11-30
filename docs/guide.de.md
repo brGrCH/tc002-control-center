@@ -14,9 +14,11 @@ Ziehe ein Element zum Verschieben oder seine Kanten und Ecken zum Skalieren. Die
 
 Wähle einen Sensor nach Name oder ID. Bei Zahlen kannst du die Dezimalstellen automatisch oder von 0 bis 6 festlegen, die Einheit der Entität übernehmen oder eine eigene mit optionalem Leerzeichen angeben. Ein Verlauf interpoliert zwischen zwei oder drei Schwellwerten. Bis zu zwölf geordnete Regeln können Text, Motiv, Sichtbarkeit, Farbe oder Animation ändern. Für jede Eigenschaft gilt die erste passende Regel. App- und Elementhintergründe können blinken, die Farbe wechseln oder einen Verlauf bewegen.
 
-Diagramme nutzen den Recorder-Verlauf über 1, 6 oder 24 Stunden. Wähle Linie oder Säulen, eine feste oder automatische Skala, Linien- oder Säulenbreite, Abstand und Farbverlauf. Lücken im Verlauf bleiben sichtbar. Die TC002-Palette bietet Hintergründe und Akzente für niedrige Helligkeit. Im Uhrtest beurteilst du die Farben bei deiner tatsächlichen Displayhelligkeit.
+Diagramme nutzen den Recorder-Verlauf über 1, 6 oder 24 Stunden. Eine Linie zeigt die zeitliche Entwicklung. Jede Säule zeigt den höchsten Messwert ihres Intervalls. Lücken im Verlauf bleiben sichtbar. Die TC002-Palette bietet Hintergründe und Akzente für niedrige Helligkeit. Im Uhrtest beurteilst du die Farben bei deiner tatsächlichen Displayhelligkeit.
 
 ## Icons, Schriften und Vorlagen
+
+Wähle unter **Vorlagen** ein Layout, ordne die Entitäten zu und prüfe die Vorschau jeder Seite. Stundenwetter braucht eine Wetterentität mit Stundenprognose. Der aktuelle Titel braucht einen Mediaplayer und die nächste Abfallabholung einen Kalender. Füge im Editor bis zu acht Seiten hinzu, um mehrere Anzeigen im selben Rotationsplatz zu nutzen.
 
 Nutze die Offline-Bibliothek, suche über Iconify oder importiere PNG-, JPEG-, WebP- oder GIF-Dateien. Richte ein Icon horizontal und vertikal in seinem Rahmen aus. Bei festen Grössen von 6, 8 und 12 px bleibt das Motiv beim Vergrössern des Rahmens scharf. Der Icon-Designer bietet ein Raster mit 6, 8, 12 oder 16 Pixeln und Animationen mit bis zu 16 Bildern. Kann der Browser ein animiertes GIF nicht dekodieren, ist der Import als Standbild möglich.
 

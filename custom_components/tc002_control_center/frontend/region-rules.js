@@ -3,6 +3,8 @@ import { entityField } from "./entity-fields.js";
 import { editorColorField, iconButton, uiIcon } from "./ui.js";
 import { animationFields } from "./charts.js";
 
+import { stateOptions } from "./entity-fields.js";
+
 export const numericState = /^([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?$/;
 export const maxRules = 12;
 
@@ -101,7 +103,7 @@ export function copyRules(source, region) {
   });
 }
 
-export function regionRuleForm(region, escape, hasPreset) {
+export function regionRuleForm(region, escape, hasPreset, states = {}) {
   const rules = regionRules(region);
   const enabled = rules.length < maxRules;
   const labels = ruleActions[region.type];
@@ -149,8 +151,9 @@ export function regionRuleForm(region, escape, hasPreset) {
         ${source === "own" ? entityField(tr("Regel-Entität"), rule.entity, 'data-region-rule="entity"', escape) : ""}
         <div class="pair"><label>${tr("Vergleich")}<select data-region-rule="operator">
           ${Object.entries(comparisons).map(([key, label]) => option(key, label, rule.operator)).join("")}</select></label>
-          <label>${tr("Vergleichswert")}<input data-region-rule="threshold" maxlength="120" placeholder="${tr("z. B. 1200 oder on")}"
+          <label>${tr("Vergleichswert")}<input data-region-rule="threshold" list="element-rule-state-${index}" maxlength="120" placeholder="${tr("z. B. 1200 oder on")}"
             value="${escape(rule.threshold)}"></label></div>
+        <datalist id="element-rule-state-${index}">${stateOptions(rule.entity ?? region.entity, states[rule.entity ?? region.entity], escape)}</datalist>
       </div>
       <div class="rule-part"><h4>${tr("Dann")}</h4>${effects}
         ${available.length ? `<label class="rule-add-effect"><span class="sr-only">${tr("Weitere Änderung")}</span><select data-region-rule="add-effect">

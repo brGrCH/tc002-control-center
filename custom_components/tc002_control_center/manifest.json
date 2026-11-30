@@ -1,7 +1,7 @@
 {
   "domain": "tc002_control_center",
   "name": "TC002 Control Center",
-  "after_dependencies": ["recorder"],
+  "after_dependencies": ["logbook", "recorder"],
   "categories": ["productivity_information"],
   "codeowners": ["@brGrCH"],
   "config_flow": true,
@@ -12,5 +12,5 @@
   "issue_tracker": "https://github.com/brGrCH/tc002-control-center/issues",
   "mqtt": ["+/state/device", "+/+/state/device", "+/+/+/state/device"],
   "single_config_entry": true,
-  "version": "0.5.2"
+  "version": "0.6.4"
 }
