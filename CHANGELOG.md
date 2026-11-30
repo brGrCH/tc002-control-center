@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
-- The setup dialog explains how to check the clock's MQTT connection before adding the integration.
-- The English and German guides now share the same MQTT setup steps and feature overview, with dark-mode screenshots and an animated preview of three built-in templates.
-- Both READMEs document the GitHub-link installation tested with release 0.5.1 on Home Assistant Core 2026.11.2, including setup by MQTT discovery or manual entry.
+- **Marketplace setup.** Choose **Set up** after installing. When the broker announces a single TC002, the dialog fills in its address and MQTT prefix. Manual entry remains available, including when Home Assistant already has a separate discovery confirmation open for the clock.
+- **MQTT instructions.** The setup dialog explains how to check the clock's broker connection and which login credentials to use.
+- **Updated guides and previews.** The Marketplace description includes the GitHub-link installation guide, updated dark-mode screenshots and an animated preview of three built-in templates. The project documentation is available in English and German.
+
+If you are updating from 0.5.1, install the update and restart Home Assistant. Your clock setup and saved content carry over.
 
 ## 0.5.1
 

@@ -12,5 +12,5 @@
   "issue_tracker": "https://github.com/brGrCH/tc002-control-center/issues",
   "mqtt": ["+/state/device", "+/+/state/device", "+/+/+/state/device"],
   "single_config_entry": true,
-  "version": "0.5.1"
+  "version": "0.5.2"
 }

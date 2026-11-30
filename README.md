@@ -38,7 +38,7 @@ Back up Home Assistant first. If you are updating, export a Control Center backu
 
 ### Install from the GitHub link
 
-This path was tested with **TC002 Control Center 0.5.1** and **Home Assistant Core 2026.11.2**. You add the repository to your own Home Assistant Marketplace.
+Add the repository to your own Home Assistant Marketplace. The integration requires **Home Assistant Core 2026.11.2** or newer.
 
 1. Open **Settings → Marketplace** and select **Add from link** in the upper-right corner. On first use, review and accept the community-content notice. If prompted to connect GitHub, follow the device-code instructions.
 2. Paste the repository URL below and select **Add**. Home Assistant detects the repository type. If it asks for a type, choose **Integration**.
@@ -47,7 +47,7 @@ This path was tested with **TC002 Control Center 0.5.1** and **Home Assistant Co
    https://github.com/brGrCH/tc002-control-center
    ```
 
-3. Open **TC002 Control Center** in the Marketplace, select **Install**, review the release version and confirm. Restart Home Assistant, then set up the clock as described below.
+3. Open **TC002 Control Center** in the Marketplace, select **Install**, review the release version and confirm. Select **Set up** when it appears. If Home Assistant asks for a restart, restart it and follow the setup steps below.
 
 For future releases, open **Settings → Updates** and restart Home Assistant after installing the update. [Home Assistant Marketplace guide](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
 
@@ -57,7 +57,7 @@ Download and extract **Source code (zip)** from the [GitHub release](https://git
 
 ### Set up the clock
 
-1. Open **Settings → Devices & services**. If the TC002 appears under **Discovered**, confirm it there. Otherwise choose **Add integration → TC002 Control Center** and enter the clock's local address and MQTT topic prefix. The optional credentials are for the clock's HTTP login.
+1. Open **Settings → Devices & services**. If the TC002 appears under **Discovered**, confirm it there. You can also choose **Add integration → TC002 Control Center**. If the setup dialog finds one TC002 on the MQTT broker, it fills in its local address and topic prefix. You can enter or edit both fields yourself. The optional credentials are for the clock's HTTP login.
 2. Open **TC002 Control Center** in the sidebar. If the live image is missing, **Device → Diagnostics** shows the broker, clock MQTT and HTTP connections separately. You can change the connection later with **Reconfigure**.
 
 ## Your first app

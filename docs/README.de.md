@@ -38,7 +38,7 @@ Sichere zuerst Home Assistant. Exportiere bei einem Update zusätzlich eine Sich
 
 ### Über den GitHub-Link installieren
 
-Dieser Weg wurde mit **TC002 Control Center 0.5.1** und **Home Assistant Core 2026.11.2** getestet. Dabei fügst du das Repository zum Marketplace deiner eigenen Home-Assistant-Instanz hinzu.
+Füge das Repository zum Marketplace deiner eigenen Home-Assistant-Instanz hinzu. Die Integration benötigt **Home Assistant Core 2026.11.2** oder neuer.
 
 1. Öffne den Marketplace in den **Einstellungen**. Wähle oben rechts die Option zum Hinzufügen per Link (englisch **Add from link**). Lies und bestätige beim ersten Öffnen den Hinweis zu Community-Inhalten. Falls du GitHub verbinden sollst, folge den Anweisungen für den Gerätecode.
 2. Füge die folgende Repository-Adresse ein und wähle **Hinzufügen**. Home Assistant erkennt den Typ selbst. Falls eine Auswahl erscheint, wähle **Integration**.
@@ -47,7 +47,7 @@ Dieser Weg wurde mit **TC002 Control Center 0.5.1** und **Home Assistant Core 20
    https://github.com/brGrCH/tc002-control-center
    ```
 
-3. Öffne **TC002 Control Center** im Marketplace, wähle **Installieren**, prüfe die angezeigte Release-Version und bestätige. Starte Home Assistant neu und richte anschliessend die Uhr wie unten beschrieben ein.
+3. Öffne **TC002 Control Center** im Marketplace, wähle **Installieren**, prüfe die angezeigte Release-Version und bestätige. Wähle **Einrichten**, sobald die Schaltfläche erscheint. Falls Home Assistant einen Neustart verlangt, starte es neu und folge den Schritten unten.
 
 Künftige Versionen findest du unter **Einstellungen → Updates**. Starte Home Assistant nach der Aktualisierung neu. [Marketplace-Anleitung von Home Assistant](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
 
@@ -57,7 +57,7 @@ Lade **Source code (zip)** vom [GitHub-Release](https://github.com/brGrCH/tc002-
 
 ### Uhr einrichten
 
-1. Öffne **Einstellungen → Geräte & Dienste**. Erscheint der TC002 unter **Entdeckt**, bestätige ihn dort. Andernfalls wähle **Integration hinzufügen → TC002 Control Center** und gib die lokale Adresse der Uhr und ihren MQTT-Gerätepräfix ein. Die optionalen Zugangsdaten gehören zum HTTP-Login der Uhr.
+1. Öffne **Einstellungen → Geräte & Dienste**. Erscheint der TC002 unter **Entdeckt**, bestätige ihn dort. Du kannst auch **Integration hinzufügen → TC002 Control Center** wählen. Findet der Dialog genau eine TC002 am MQTT-Broker, füllt er die lokale Adresse und den Gerätepräfix aus. Du kannst beide Felder selbst eingeben oder bearbeiten. Die optionalen Zugangsdaten gehören zum HTTP-Login der Uhr.
 2. Öffne **TC002 Control Center** in der Seitenleiste. Fehlt das Livebild, zeigt **Gerät → Diagnose** die Verbindungen zum Broker, zu MQTT auf der Uhr und zur HTTP-Schnittstelle einzeln an. Über **Neu konfigurieren** kannst du die Verbindung später anpassen.
 
 ## Deine erste App

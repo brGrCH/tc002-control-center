@@ -2191,7 +2191,7 @@ async def test_connection_reconfiguration():
 
     fake_module('voluptuous', Schema=lambda fields: fields, Required=lambda key: key,
                 Optional=lambda key, **_: key)
-    fake_module('homeassistant.config_entries', ConfigFlow=Flow)
+    fake_module('homeassistant.config_entries', ConfigFlow=Flow, SOURCE_USER='user')
     fake_module('homeassistant.helpers.aiohttp_client', async_get_clientsession=lambda _: None)
     fake_module('homeassistant.helpers.selector', TextSelector=lambda config: config,
                 TextSelectorConfig=lambda **fields: fields, TextSelectorType=SimpleNamespace(PASSWORD='password'))

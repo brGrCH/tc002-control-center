@@ -126,14 +126,17 @@ async def core_manual_setup():
         pass
 
     async def subscribe(_hass, topic, receive):
-        assert topic == TOPIC
-        receive(SimpleNamespace(payload=json.dumps({"uid": OTHER_UID})))
+        if topic == TOPIC:
+            receive(SimpleNamespace(payload=json.dumps({"uid": OTHER_UID})))
+        else:
+            assert topic in config_flow.DISCOVERY_TOPICS
         return unsubscribe
 
     async with isolated_core(DemoClock()) as hass:
         with (
             patch.object(mqtt, "is_connected", return_value=True) as connected,
             patch.object(mqtt, "async_subscribe", side_effect=subscribe),
+            patch.object(config_flow, "DISCOVERY_TIMEOUT", 0.01),
         ):
             flows = hass.config_entries.flow
             preview = await flows.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
@@ -151,6 +154,60 @@ async def core_manual_setup():
             assert created["result"].source == config_entries.SOURCE_USER and created["result"].unique_id == UID
             assert created["result"].data["prefix"] == PREFIX
     print("PASS Core manual setup, MQTT mismatch rejection and explicit unverified fallback")
+
+
+async def core_setup_after_install():
+    """Open the user flow before Core has subscribed to the integration's manifest."""
+    announcement = {"uid": UID, "boardType": "tc002", "ipAddress": HOST}
+    second_announcement = {"uid": OTHER_UID, "boardType": "tc002", "ipAddress": "192.0.2.43"}
+    include_second_clock = True
+    active_subscriptions = set()
+
+    async def subscribe(_hass, topic, receive):
+        active_subscriptions.add(topic)
+
+        def send(actual_topic, payload):
+            receive(SimpleNamespace(topic=actual_topic, payload=json.dumps(payload)))
+
+        if topic == "+/+/state/device":
+            send("qa/incomplete/state/device", {"uid": OTHER_UID, "boardType": "tc002"})
+            send(TOPIC, announcement)
+            send(TOPIC, announcement)
+        if include_second_clock and topic == "+/state/device":
+            send("other/state/device", second_announcement)
+        if topic == TOPIC:
+            send(TOPIC, announcement)
+        return lambda: active_subscriptions.remove(topic)
+
+    clock = DemoClock()
+    async with isolated_core(clock) as hass:
+        flows = hass.config_entries.flow
+        with (
+            patch.object(mqtt, "is_connected", return_value=True),
+            patch.object(mqtt, "async_subscribe", side_effect=subscribe),
+            patch.object(config_flow, "DISCOVERY_TIMEOUT", 0.01),
+        ):
+            ambiguous = await flows.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+            assert not suggested_values(ambiguous) and not active_subscriptions
+            flows.async_abort(ambiguous["flow_id"])
+
+            include_second_clock = False
+            preview = await flows.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+            assert suggested_values(preview) == {"host": HOST, "prefix": PREFIX}
+            assert not active_subscriptions and not clock.requests
+
+            mqtt_info = MqttServiceInfo(topic=TOPIC, payload=json.dumps(announcement), qos=0, retain=True,
+                                       subscribed_topic="+/+/state/device", timestamp=monotonic())
+            context = {"source": config_entries.SOURCE_MQTT,
+                       "discovery_key": DiscoveryKey(domain="mqtt", key=TOPIC, version=1)}
+            discovered = await flows.async_init(DOMAIN, context=context, data=mqtt_info)
+            assert discovered["type"] is FlowResultType.FORM
+
+            created = await flows.async_configure(preview["flow_id"], suggested_values(preview))
+            assert created["type"] is FlowResultType.CREATE_ENTRY
+            assert created["result"].unique_id == UID and not active_subscriptions
+            assert hass.config_entries.async_entries(DOMAIN) == [created["result"]]
+    print("PASS Core setup after Marketplace install: MQTT prefill, multiple-clock fallback and concurrent discovery")
 
 
 class Connection:
@@ -239,4 +296,5 @@ async def core_websocket_and_backup():
 if __name__ == "__main__":
     assert CORE_VERSION == BASELINE, f"Expected Home Assistant Core {BASELINE}, got {CORE_VERSION}"
     asyncio.run(core_manual_setup())
+    asyncio.run(core_setup_after_install())
     asyncio.run(core_websocket_and_backup())
