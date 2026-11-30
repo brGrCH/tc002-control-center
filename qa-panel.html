@@ -181,6 +181,22 @@ const click = (action) => {
   button.click();
 };
 const assert = (condition, error) => { if (!condition) throw new Error(error); };
+async function completeIconAction(method, trigger) {
+  // Browser virtual time can advance while the image decoder is still working.
+  const original = panel[method];
+  let completion;
+  panel[method] = (...args) => {
+    completion = original.apply(panel, args);
+    return completion;
+  };
+  try {
+    trigger();
+    assert(completion, `${method} did not start`);
+    await completion;
+  } finally {
+    delete panel[method];
+  }
+}
 const keyDown = (key, element = root.activeElement, options = {}) => !element.dispatchEvent(
   new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true, ...options}));
 function openPalette(selector, group) {
@@ -1450,9 +1466,9 @@ try {
   iconTransfer.items.add(new File([data], 'Mein Icon.png', {type:'image/png'}));
   const iconUpload = find('#icon-upload');
   iconUpload.files = iconTransfer.files;
-  iconUpload.dispatchEvent(new Event('change', {bubbles:true}));
-  for (let i = 0; i < 24 && !find('[data-icon-sample]'); i++) await wait();
-  assert(root.querySelectorAll('[data-icon-sample]').length === 3, 'custom raster import previews are missing');
+  await completeIconAction('openIconFile', () => iconUpload.dispatchEvent(new Event('change', {bubbles:true})));
+  assert(root.querySelectorAll('[data-icon-sample]').length === 3,
+    'custom raster import previews are missing: ' + (find('#icon-message')?.textContent || 'no import message'));
   click('icon-store');
   await wait();
   const custom = panel.draft.regions.at(-1).bitmap;
@@ -1480,16 +1496,13 @@ try {
   click('icon-open');
   await wait();
   input('#icon-filter',languageCase === 'en' ? 'battery' : 'Akku');
-  click('icon-search');
-  await wait();
-  for (let i = 0; i < 24 && !find('#icon-online-results [data-icon-preview]'); i++) await wait();
+  await completeIconAction('loadOnlineIcons', () => click('icon-search'));
   assert(shown('#icon-online-results [data-icon-preview]'), 'online result has no raster preview');
   assert(!find('#icon-catalog') && shown('[data-icon-preview="noto:battery"]') && shown('[data-icon-preview="tabler:battery"]'),
     'colorful and monochrome results are not shown together');
   assert(find('#icon-online-results [data-icon-preview]').dataset.iconPreview === 'fluent-emoji-flat:battery',
     'colorful results are not prioritized');
-  click('icon-more');
-  for (let i = 0; i < 24 && !find('[data-icon-preview="tabler:battery-15"]'); i++) await wait();
+  await completeIconAction('loadOnlineIcons', () => click('icon-more'));
   assert(shown('[data-icon-preview="tabler:battery-15"]') && shown('[data-icon-preview="mdi:battery"]') &&
     !shown('[data-action="icon-more"]'), 'loading more icons replaced or failed to extend the results');
   find('[data-action="icon-choice"][data-key="fluent-emoji-flat:battery"]').click();
