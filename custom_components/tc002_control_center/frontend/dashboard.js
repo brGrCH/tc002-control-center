@@ -80,6 +80,12 @@ export function visibilityRuleFields(rule, escape, states = {}) {
   if (!rule.mode) return mode;
   const rows = rule.conditions.map((condition, index) => {
     const numeric = !["equals", "not_equals"].includes(condition.operator);
+    const valueField = condition.operator === "is_today"
+      ? `<p class="muted">${tr("Es gilt das Datum in der Zeitzone von Home Assistant.")}</p>`
+      : `<label>${numeric ? tr("Schwellenwert") : tr("Zustand")}<input data-app-visibility-field="threshold" maxlength="120"
+          ${numeric ? `inputmode="decimal" placeholder="${tr("z. B. 1200")}"` : `list="visibility-values-${index}" placeholder="${tr("z. B. on")}"`}
+          value="${escape(condition.threshold ?? "")}"></label>
+        ${numeric ? "" : `<datalist id="visibility-values-${index}">${stateOptions(condition.entity, states[condition.entity], escape)}</datalist>`}`;
     return `<fieldset class="visibility-condition" data-visibility-condition="${index}">
       <legend>${tr("Bedingung")} ${index + 1}</legend>
       <div class="section-heading">
@@ -89,11 +95,9 @@ export function visibilityRuleFields(rule, escape, states = {}) {
       </div>
       <div class="pair">
         <label>${tr("Vergleich")}<select data-app-visibility-field="operator">${Object.entries(visibilityOperators)
-          .map(([value, label]) => option(value, label, condition.operator)).join("")}</select></label>
-        <label>${numeric ? tr("Schwellenwert") : tr("Zustand")}<input data-app-visibility-field="threshold" maxlength="120"
-          ${numeric ? `inputmode="decimal" placeholder="${tr("z. B. 1200")}"` : `list="visibility-values-${index}" placeholder="${tr("z. B. on")}"`}
-          value="${escape(condition.threshold)}"></label>
-        ${numeric ? "" : `<datalist id="visibility-values-${index}">${stateOptions(condition.entity, states[condition.entity], escape)}</datalist>`}
+          .map(([value, label]) => option(value, label, condition.operator)).join("")}
+          ${option("is_today", tr("Datum ist heute"), condition.operator)}</select></label>
+        ${valueField}
       </div>
     </fieldset>`;
   }).join("");

@@ -177,7 +177,8 @@ def _normalize_visibility(values):
         conditions = []
         for raw in raw_conditions:
             try:
-                comparison = normalize_comparison(raw)
+                comparison = ({"operator": "is_today"} if isinstance(raw, dict) and raw.get("operator") == "is_today"
+                              else normalize_comparison(raw))
             except InvalidLayout as err:
                 raise InvalidSchedule(str(err)) from err
             entity = raw.get("entity")
@@ -189,9 +190,27 @@ def _normalize_visibility(values):
     return normalized
 
 
-def visibility_target(rule, read_entity):
+def _matches_today(reading, local_now):
+    """Compare the entity's calendar date in Home Assistant's time zone."""
+    if not reading:
+        return None
+    try:
+        stamp = datetime.fromisoformat(reading[0])
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(local_now.tzinfo)
+    except (ValueError, OverflowError):
+        return None
+    return stamp.date() == local_now.date()
+
+
+def visibility_target(rule, read_entity, local_now):
     """Return the gate and whether missing readings prevented a conclusive result."""
-    values = [compare_condition(condition, read_entity(condition["entity"])) for condition in rule["conditions"]]
+    values = []
+    for condition in rule["conditions"]:
+        reading = read_entity(condition["entity"])
+        matches = (_matches_today(reading, local_now) if condition["operator"] == "is_today"
+                   else compare_condition(condition, reading))
+        values.append(matches)
     if rule["match"] == "all":
         matched = False if False in values else None if None in values else True
     else:

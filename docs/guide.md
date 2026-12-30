@@ -28,6 +28,8 @@ The preview uses the glyphs of the twelve native AWTRIX panel fonts. The larger 
 
 Set days and time windows on each app tile. A visibility rule can require all or any of up to six entity conditions. The manual switch and weekly window also apply. Display schedules can run overnight. The selected weekday is the start day. A rule with no end time changes the state once. Manual adjustments last until the next planned or sensor-driven change.
 
+To include an app in the rotation only on the day of an event, open **Rules & schedules** and choose **Show only when…**. Select the entity with the event date and choose **Date is today**. The comparison uses the date or ISO timestamp in Home Assistant’s time zone. If the app is manually hidden, select **Show manually** on its tile to enable it.
+
 Set fixed brightness or map a sensor reading in lux to brightness. Display power can follow a switch or motion with a configurable off delay. A scheduled off period takes precedence over motion. Schedules use Home Assistant's time zone. During the spring clock change, a missing time moves to the first valid minute and a fully skipped window is omitted. In autumn, a repeated start runs at the first occurrence and a repeated end at the second.
 
 ## Notifications, sound and indicator lights

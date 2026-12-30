@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.7
+
+- **App visibility.** Use **Date is today** to include an app in the normal rotation only on the calendar day reported by a Home Assistant entity. The rule accepts a date or an ISO timestamp and reevaluates at midnight in Home Assistant’s time zone. [Issue #1](https://github.com/brGrCH/tc002-control-center/issues/1)
+
+Install the update and restart Home Assistant. Keep your existing configuration entry.
+
 ## 0.6.6
 
 - **Kitchen timer.** Turning the dial updates the duration in a compact timer view without switching back to the rotating apps. After you start the timer, the clock and Home Assistant panel show the live countdown in minutes and seconds. The clock returns to its apps after you stop the timer or it finishes.

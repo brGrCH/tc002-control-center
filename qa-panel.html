@@ -65,6 +65,8 @@ const device = () => ({palettes:structuredClone(palettes),apps:structuredClone(a
   diagnostics:structuredClone(diagnoseState),templates:structuredClone(layoutTemplates),backup:structuredClone(backupState),color_palette:colorPalette});
 const states = {'sensor.living_room_co2': {entity_id:'sensor.living_room_co2',state:'925',attributes:{unit_of_measurement:'ppm',friendly_name:'CO₂ Wohnzimmer'}},
   'sensor.hall_lux': {entity_id:'sensor.hall_lux', state:'260', attributes:{unit_of_measurement:'lx', device_class:'illuminance'}},
+  'sensor.next_game': {entity_id:'sensor.next_game', state:'2027-01-09T14:30:00+00:00',
+    attributes:{friendly_name:'Nächstes Spiel', device_class:'timestamp'}},
   'binary_sensor.motion': {entity_id:'binary_sensor.motion', state:'off', attributes:{friendly_name:'Bewegungsmelder', device_class:'motion'}},
   'script.goodnight': {entity_id:'script.goodnight', state:'off', attributes:{friendly_name:'Gute Nacht'}}};
 const languageCase = new URL(location.href).searchParams.get('language');
@@ -582,6 +584,11 @@ try {
     click('backup');
     assert(find('#content').textContent.includes('Restore backup'), 'backup controls were not localized');
     click('overview');
+    find('[data-action="app-times-open"][data-key="Date"]').click();
+    input('[data-app-visibility-field="mode"]', 'show_when');
+    assert(find('[data-app-visibility-field="operator"] option[value="is_today"]').textContent === 'Date is today',
+      'date visibility comparison was not localized');
+    find('#panel-dialog').close();
     click('layout-library');
     assert(find('#dialog-title').textContent === 'Template library', 'template browser was not localized');
     find('#panel-dialog').close();
@@ -1153,6 +1160,28 @@ try {
     plan.visibility_rules[0].match === 'any' && plan.visibility_rules[0].conditions[0].threshold === '1.5' &&
     plan.visibility_rules[0].conditions[1].threshold === 'on', 'visibility rule was not saved');
   const dateApp = inventory.find(row => row.name === 'Date');
+  Object.assign(dateApp, {enabled:false, inLoop:false});
+  await panel.refresh();
+  find('[data-action="app-times-open"][data-key="Date"]').click();
+  assert(find('#app-visibility-status').textContent.includes('Manuell ausgeblendet'), 'manual hiding was not shown in the rule editor');
+  const dateOperator = secondCondition + ' [data-app-visibility-field="operator"]';
+  const dateEntity = secondCondition + ' [data-app-visibility-field="entity"]';
+  const dateThreshold = secondCondition + ' [data-app-visibility-field="threshold"]';
+  assert(find(dateOperator + ' option[value="is_today"]').textContent === 'Datum ist heute', 'today comparison is missing');
+  input(dateOperator, 'is_today');
+  assert(!find(dateThreshold) && find(secondCondition).textContent.includes('Zeitzone von Home Assistant'),
+    'today comparison asks for a threshold or omits the local time zone');
+  input(dateEntity, 'sensor.next_game');
+  click('app-times-save');
+  await wait();
+  const savedDate = plan.visibility_rules[0].conditions[1];
+  assert(savedDate.operator === 'is_today' && savedDate.entity === 'sensor.next_game' && !Object.hasOwn(savedDate, 'threshold'),
+    'today comparison did not save the entity without a threshold');
+  find('[data-action="app-times-open"][data-key="Date"]').click();
+  assert(find(dateOperator).value === 'is_today' && !find(dateThreshold), 'today comparison was lost on reopening');
+  input(dateOperator, 'equals');
+  assert(find(dateThreshold).value === '', 'a saved today comparison could not be changed to a state comparison');
+  find('#panel-dialog').close();
   Object.assign(dateApp, { enabled:false, inLoop:false, manualEnabled:true, visibilityRule:true, ruleHidden:true, ruleUnavailable:true });
   await panel.refresh();
   const ruleTile = find('#rotation-order .rule-hidden');

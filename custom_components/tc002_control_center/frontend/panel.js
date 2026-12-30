@@ -3884,16 +3884,24 @@ class TC002ControlCenterPanel extends HTMLElement {
       const { revision, key, rules, visibility } = this.appTimes;
       const plan = this.data.plan || emptyPlan();
       const replace = (source) => [...source.filter((rule) => rule.kind !== "app" || rule.app !== key), ...rules];
-      const nextRule = visibility.mode ? { ...visibility, conditions: visibility.conditions.map(({ entity, operator, threshold }) => ({
-        entity: entity.trim(), operator, threshold: ["equals", "not_equals"].includes(operator) ? threshold.trim() : threshold.trim().replace(",", "."),
-      })) } : null;
+      const nextRule = visibility.mode ? { ...visibility, conditions: visibility.conditions.map(({ entity, operator, threshold = "" }) => {
+        const condition = { entity: entity.trim(), operator };
+        if (operator === "is_today") return condition;
+        const value = threshold.trim();
+        return { ...condition, threshold: ["equals", "not_equals"].includes(operator) ? value : value.replace(",", ".") };
+      }) } : null;
       const replaceVisibility = (source = []) => [...source.filter((rule) => rule.app !== key), ...(nextRule ? [nextRule] : [])];
       const status = this.root.getElementById("app-times-status");
-      const invalid = nextRule?.conditions.findIndex(({ entity, operator, threshold }) =>
-        !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(entity) || !threshold ||
-        (!["equals", "not_equals"].includes(operator) && (!numericState.test(threshold) || !Number.isFinite(Number(threshold)))));
+      const invalid = nextRule?.conditions.findIndex(({ entity, operator, threshold }) => {
+        if (!/^[a-z0-9_]+\.[a-z0-9_]+$/.test(entity)) return true;
+        if (operator === "is_today") return false;
+        const numeric = !["equals", "not_equals"].includes(operator);
+        return !threshold || (numeric && (!numericState.test(threshold) || !Number.isFinite(Number(threshold))));
+      });
       if (invalid >= 0) {
-        status.textContent = tr("Bedingung {0} braucht eine Entität und einen passenden Vergleichswert.", invalid + 1);
+        status.textContent = nextRule.conditions[invalid].operator === "is_today"
+          ? tr("Bedingung {0} braucht eine Entität.", invalid + 1)
+          : tr("Bedingung {0} braucht eine Entität und einen passenden Vergleichswert.", invalid + 1);
         this.root.querySelector(`[data-visibility-condition="${invalid}"] [data-app-visibility-field="entity"]`)?.focus();
         return;
       }

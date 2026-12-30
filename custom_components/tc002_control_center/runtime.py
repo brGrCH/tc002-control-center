@@ -1067,7 +1067,7 @@ class ClockRuntime:
                 break
             if name not in inventory or name not in visibility:
                 continue
-            allowed, _ = visibility_target(rule, self._reading)
+            allowed, _ = visibility_target(rule, self._reading, now)
             enabled = visibility[name] and due.get(f"app/{name}", (None, True))[1] and allowed
             try:
                 changes |= await self._set_app_enabled(inventory[name], enabled)
@@ -1339,7 +1339,7 @@ class ClockRuntime:
         now = dt_util.as_local(datetime.now(timezone.utc))
         due = due_changes([rule for rule in self.plan["rules"] if rule["kind"] == "app"], now)
         rules = self._visibility_rules()
-        decisions = {name: visibility_target(rule, self._reading) for name, rule in rules.items()}
+        decisions = {name: visibility_target(rule, self._reading, now) for name, rule in rules.items()}
         rotation = []
         for row in self.inventory:
             name = row["name"]
@@ -1395,7 +1395,7 @@ class ClockRuntime:
                 now = dt_util.as_local(datetime.now(timezone.utc))
                 windows = [item for item in self.plan["rules"] if item["kind"] == "app" and item["app"] == name]
                 in_window = due_changes(windows, now).get(f"app/{name}", (None, True))[1]
-                allowed, _ = visibility_target(rule, self._reading)
+                allowed, _ = visibility_target(rule, self._reading, now)
                 try:
                     if await self._set_app_enabled(row, enabled and in_window and allowed):
                         await self._read_inventory()

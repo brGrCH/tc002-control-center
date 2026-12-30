@@ -28,6 +28,8 @@ Die Vorschau nutzt die Originalglyphen der zwölf nativen AWTRIX-Schriften. Die 
 
 Lege Wochentage und Zeitfenster auf der App-Kachel fest. Eine Sichtbarkeitsregel kann alle oder mindestens eine von bis zu sechs Entitätsbedingungen verlangen. Der manuelle Schalter und das Wochenzeitfenster gelten zusätzlich. Displayzeitfenster dürfen über Mitternacht laufen. Der gewählte Wochentag ist der Starttag. Eine Regel ohne Endzeit schaltet einmal. Manuelle Eingriffe gelten bis zum nächsten geplanten oder sensorgesteuerten Wechsel.
 
+Für eine App, die nur am Tag eines Termins in der Rotation stehen soll, öffne **Regeln & Zeiten** und wähle **Nur einblenden, wenn …**. Wähle die Entität mit dem Termin und den Vergleich **Datum ist heute**. Die Entität muss ein Datum oder einen ISO-Zeitstempel liefern. Für den Vergleich gilt die Zeitzone von Home Assistant. Ist die App manuell ausgeblendet, aktiviere sie auf der App-Kachel mit **Manuell einblenden**.
+
 Stelle die Helligkeit fest ein oder ordne den Luxwerten eines Sensors eine Displayhelligkeit zu. Das Display kann einem Schalter folgen oder bei Bewegung mit einstellbarer Ausschaltverzögerung aufwachen. Eine geplante Abschaltung hat Vorrang vor Bewegung. Zeitpläne nutzen die Zeitzone von Home Assistant. Im Frühjahr rutscht eine fehlende Uhrzeit auf die erste gültige Minute, ein ganz übersprungenes Fenster entfällt. Im Herbst gilt für einen doppelten Start die erste Uhrzeit, für ein doppeltes Ende die zweite.
 
 ## Benachrichtigungen, Ton und Indikatoren

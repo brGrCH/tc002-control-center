@@ -673,10 +673,10 @@ async def test_app_visibility_conditions():
     row = next(item for item in app.get_state()['inventory'] if item['name'] == 'Date')
     assert row['ruleHidden'] and row['ruleUnavailable']
     read = lambda entity: (states[entity].state, '')
-    assert schedule.visibility_target(all_rule | {'mode': 'hide_when'}, read) == (True, True)
-    assert schedule.visibility_target(all_rule | {'match': 'any'}, read) == (True, False)
+    assert schedule.visibility_target(all_rule | {'mode': 'hide_when'}, read, now) == (True, True)
+    assert schedule.visibility_target(all_rule | {'match': 'any'}, read, now) == (True, False)
     occupy_off = all_rule | {'match': 'any', 'mode': 'hide_when'}
-    assert schedule.visibility_target(occupy_off, read) == (False, False)
+    assert schedule.visibility_target(occupy_off, read, now) == (False, False)
 
     # A weekly window still gates a conditional app, and legacy callers can save time settings.
     scheduled = {'id': 'next-day', 'kind': 'app', 'app': 'Date', 'days': [(now.weekday() + 1) % 7],
@@ -707,6 +707,75 @@ async def test_app_visibility_conditions():
             pass
         else:
             raise AssertionError('accepted an invalid app visibility rule')
+
+
+async def test_rotation_on_entity_date():
+    clock = RotationClock()
+    clock.disabled.append("Date")
+    original_order = clock.order.copy()
+    game = SimpleNamespace(state="2027-01-09T14:30:00+00:00", attributes={"device_class": "timestamp"})
+    condition = {"entity": "sensor.next_game", "operator": "is_today"}
+    rule = {"app": "Date", "mode": "show_when", "match": "all", "conditions": [condition]}
+    entry = SimpleNamespace(entry_id="date-visibility", data={"uid": clock.uid},
+                            async_create_background_task=lambda _hass, coro, _name: asyncio.create_task(coro))
+    app = runtime.ClockRuntime(SimpleNamespace(states={condition["entity"]: game}), entry, clock)
+    app._entity_changed = lambda _: None
+    local_zone = timezone(timedelta(hours=1))
+    utc_now = datetime(2027, 1, 8, 22, 59, 59, tzinfo=timezone.utc)
+
+    class DateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return utc_now.astimezone(tz)
+
+    async def refresh():
+        app._tick(None)
+        await app._refresh_task
+        return next(row for row in app.get_state()["inventory"] if row["name"] == "Date")
+
+    with patch.object(runtime, "datetime", DateTime), patch.object(
+        runtime.dt_util, "as_local", side_effect=lambda instant: instant.astimezone(local_zone)
+    ):
+        await app.async_save_plan(schedule.default_plan() | {"visibility_rules": [rule]}, 0)
+        assert Store.data["plan"]["visibility_rules"] == [rule]
+        row = await refresh()
+        assert not row["manualEnabled"] and not row["inLoop"]
+
+        # Keep the app out until midnight even after enabling it manually.
+        await app.async_set_visibility("Date", True, expected=False)
+        row = await refresh()
+        assert row["manualEnabled"] and row["ruleHidden"] and not row["inLoop"]
+        utc_now += timedelta(seconds=1)
+        row = await refresh()
+        assert row["manualEnabled"] and row["inLoop"] and not row["ruleHidden"]
+        assert clock.active == "Time" and clock.order == original_order
+        await app.async_set_visibility("Date", False, expected=True)
+        row = await refresh()
+        assert not row["manualEnabled"] and not row["inLoop"]
+        await app.async_set_visibility("Date", True, expected=False)
+
+        utc_now += timedelta(days=1, seconds=-1)
+        assert (await refresh())["inLoop"]
+        utc_now += timedelta(seconds=1)
+        row = await refresh()
+        assert row["manualEnabled"] and row["ruleHidden"] and not row["inLoop"]
+        assert not row["ruleUnavailable"]
+        game.state = "unavailable"
+        row = await refresh()
+        assert row["ruleUnavailable"] and not row["inLoop"]
+
+    local_day = datetime(2027, 1, 9, 12, tzinfo=local_zone)
+    for reading, result in (
+        ("2027-01-09", (True, False)),
+        ("2027-01-09T14:30:00", (True, False)),
+        ("2027-01-08T23:15:00Z", (True, False)),
+        ("2027-01-09T23:15:00Z", (False, False)),
+        ("2027-01-99", (False, True)),
+        ("not a date", (False, True)),
+    ):
+        assert schedule.visibility_target(rule, lambda _: (reading, ""), local_day) == result
+    assert schedule.visibility_target(rule, lambda _: None, local_day) == (False, True)
+    print("PASS app rotation by local calendar date, midnight changes and manual visibility")
 
 
 async def test_duration_and_warnings(layout):
@@ -2755,6 +2824,7 @@ if __name__ == '__main__':
     asyncio.run(test_schedule())
     asyncio.run(test_schedule_clock_changes())
     asyncio.run(test_app_visibility_conditions())
+    asyncio.run(test_rotation_on_entity_date())
     asyncio.run(test_duration_and_warnings(test_model()))
     asyncio.run(test_separate_channels())
     asyncio.run(test_display_off_and_actions())
